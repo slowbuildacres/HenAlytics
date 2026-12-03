@@ -20,9 +20,11 @@
 //
 // Per shop, the first that is set wins for product links:
 //   deeplink  network template; {url} becomes the URL-encoded product URL
-//             (Awin "ued=", Impact "u=", Pepperjam/Ascend "url=", ...)
+//             (Awin "ued=", Impact "u=", Pepperjam/Ascend "url=",
+//             Partnerize "https://prf.hn/click/camref:XXXX/destination:{url}")
 //   param     query string added to the product URL, e.g. "tag=xxx-20"
-//             (Amazon) or "ref=123" (a shop's own program)
+//             (Amazon), "rfsn=123.abc" (Refersion, My Pet Chicken) or
+//             "sca_ref=123.abc" (UpPromote, Hatching Time)
 //   (none)    the product links plain, untracked
 // `link` is the shop's homepage tracking link, used for "Shop by store".
 //
@@ -71,6 +73,7 @@ export const NETWORK_DOMAINS = [
   'awin1.com', 'awin.com',                                  // Awin
   'sjv.io', 'pxf.io', 'ojrq.net', '7eer.net', 'evyy.net', 'impactradius.com', 'impact.com', // Impact
   'pntra.com', 'pntrs.com', 'pntrac.com', 'gopjn.com', 'pjtra.com', 'pjatr.com', 'pepperjamnetwork.com', 'ascendpartner.com', // Pepperjam / Ascend
+  'prf.hn', 'partnerize.com',                               // Partnerize (Tractor Supply)
   'shareasale.com',                                         // ShareASale
   'anrdoezrs.net', 'tkqlhce.com', 'jdoqocy.com', 'dpbolvw.net', 'kqzyfj.com', // CJ
   'linksynergy.com',                                        // Rakuten
