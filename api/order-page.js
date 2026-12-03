@@ -429,7 +429,8 @@ export async function startCardCheckout(page, token, row) {
   if (page.op.payWhen === 'accepted' && !['accepted', 'ready'].includes(row.status)) return { notice: `You can pay once ${farm} accepts your order. They'll email you.` };
   const c = cardCharge(orderTotal(row.items), page.op.pay.feesOn);
   if (!c) return { notice: `${farm} will confirm the total first. You can pay them when you ${row.fulfil === 'delivery' ? 'get your order' : 'pick up'}.` };
-  const back = `${SITE}/o/${token}?s=${row.status_token}`;
+  // APP_BASE_URL lets a preview deployment (Stripe test mode) come back to itself.
+  const back = `${process.env.APP_BASE_URL || SITE}/o/${token}?s=${row.status_token}`;
   const what = plainText((row.items || []).map(itemLine).join(', '), 400);
   const params = {
     mode: 'payment',
