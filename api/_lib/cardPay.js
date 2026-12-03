@@ -57,6 +57,31 @@ export async function stripe(path, params, { method = 'POST', account, idempoten
   return j;
 }
 
+// Stripe's v2 JSON API (Accounts v2). New Connect platforms can't create
+// accounts with POST /v1/accounts any more, so farms' accounts are made here.
+// Everything else (reading an account, direct charges, the 1.5% fee,
+// account.updated webhooks) keeps using v1, which works on v2 accounts.
+export const STRIPE_V2_VERSION = '2026-11-18.endive';
+export async function stripeV2(path, json, { idempotencyKey } = {}) {
+  const r = await fetch(`https://api.stripe.com${path}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${connectKey()}`,
+      'Content-Type': 'application/json',
+      'Stripe-Version': STRIPE_V2_VERSION,
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    body: JSON.stringify(json),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error((j && j.error && j.error.message) || `Stripe ${r.status}`);
+    e.status = r.status;
+    throw e;
+  }
+  return j;
+}
+
 // Same check as api/stripe-webhook.js: HMAC-SHA256 of "t.body", 5-minute window.
 export function verifyStripeSignature(rawBody, sigHeader, secret, toleranceSeconds = 300) {
   if (!sigHeader || !secret) return false;

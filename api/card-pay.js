@@ -35,7 +35,7 @@
 // ============================================================================
 
 import { getCorsOrigin } from './_cors.js';
-import { stripe, sbRest as rest, verifyStripeSignature, cardAccount, markOrderPaidOnline, ACCT_RE, UUID_RE, connectKey } from './_lib/cardPay.js';
+import { stripe, stripeV2, sbRest as rest, verifyStripeSignature, cardAccount, markOrderPaidOnline, ACCT_RE, UUID_RE, connectKey } from './_lib/cardPay.js';
 
 export const config = { api: { bodyParser: false } };
 
@@ -172,16 +172,20 @@ export default async function handler(req, res) {
 
     // connect: make the farm's own account once, then send them to Stripe.
     if (!acct) {
-      const a = await stripe('/accounts', {
-        'controller[fees][payer]': 'account',
-        'controller[losses][payments]': 'stripe',
-        'controller[requirement_collection]': 'stripe',
-        'controller[stripe_dashboard][type]': 'full',
-        country: 'US',
-        ...(user.email ? { email: user.email } : {}),
-        'metadata[homestead_id]': hid,
+      // Accounts v2. Same deal as a Standard account: the farm pays Stripe's
+      // fees itself (fees_collector "stripe"), Stripe (not Henalytics) covers
+      // negative balances (losses_collector "stripe", which also makes Stripe
+      // collect the ID and bank details), and the farm gets the full Stripe
+      // Dashboard.
+      const a = await stripeV2('/v2/core/accounts', {
+        ...(user.email ? { contact_email: user.email } : {}),
+        identity: { country: 'us' },
+        dashboard: 'full',
+        defaults: { responsibilities: { fees_collector: 'stripe', losses_collector: 'stripe' } },
+        configuration: { merchant: { capabilities: { card_payments: { requested: true } } } },
+        metadata: { homestead_id: hid },
         // Same key for a double tap (10-minute window), so it's one account.
-      }, { idempotencyKey: `card-acct-${hid}-${Math.floor(Date.now() / 600000)}` });
+      }, { idempotencyKey: `card-acct2-${hid}-${Math.floor(Date.now() / 600000)}` });
       try {
         await rest('card_pay_accounts', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ homestead_id: hid, account_id: a.id, created_by: user.id }) });
         acct = { account_id: a.id };
@@ -192,11 +196,16 @@ export default async function handler(req, res) {
       }
     }
     const base = appBase();
-    const link = await stripe('/account_links', {
+    const link = await stripeV2('/v2/core/account_links', {
       account: acct.account_id,
-      type: 'account_onboarding',
-      refresh_url: `${base}/api/card-pay?step=retry`,
-      return_url: `${base}/api/card-pay?step=done`,
+      use_case: {
+        type: 'account_onboarding',
+        account_onboarding: {
+          configurations: ['merchant'],
+          refresh_url: `${base}/api/card-pay?step=retry`,
+          return_url: `${base}/api/card-pay?step=done`,
+        },
+      },
     });
     return res.status(200).json({ url: link.url });
   } catch (e) {
