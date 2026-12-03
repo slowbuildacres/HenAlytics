@@ -3595,9 +3595,10 @@ useEffect(() => {
   const [ordersBack, setOrdersBack] = useState("more");
   // New customer order requests (badge on More, notice on Home).
   const orderCount = useOrderCount(data, user);
-  // More › Supplies: affiliate shop links from app_config (src/shopLinks.js).
-  const [shopLinks, setShopLinks] = useState([]);
-  useEffect(() => { let on = true; loadShopLinks().then((l) => { if (on) setShopLinks(Array.isArray(l) ? l : []); }); return () => { on = false; }; }, []);
+  // More › Supplies: curated gear + shops, affiliate tracking from app_config
+  // (src/shopLinks.js). null = off (no Supplies row).
+  const [supplies, setSupplies] = useState(null);
+  useEffect(() => { let on = true; loadShopLinks().then((r) => { if (on) setSupplies(r && (r.picks.length || r.shops.length) ? r : null); }); return () => { on = false; }; }, []);
   const [role, setRole] = useState(null); // "owner" | "member" | null
   // Bumped by the homestead switcher to force the load effect to re-run and
   // pull the newly-selected homestead's data from cloud.
@@ -6562,7 +6563,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
             onLook={() => setPage("look")}
             onProjects={() => setPage("projects")}
             onImport={() => setPage("import")}
-            onShop={shopLinks.length ? () => setPage("shop") : null}
+            onShop={supplies ? () => setPage("shop") : null}
             projectsLine={(() => { const n = projectsOf(data).length; return n ? `${n} project${n === 1 ? "" : "s"}` : "Record books that fill themselves in"; })()}
             onHobbies={() => setModal({ type: "manageHobbies" })}
             onBarn={() => setModal({ type: "barn" })}
@@ -6616,7 +6617,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
           <ImportScreen data={data} update={update} toast={toast} onBack={() => setPage("more")} />
         )}
         {newLook && page === "shop" && (
-          <ShopScreen shops={shopLinks} onBack={() => setPage("more")} onOpen={openExternalUrl} />
+          <ShopScreen supplies={supplies} hobbies={data.hobbies} onBack={() => setPage("more")} onOpen={openExternalUrl} />
         )}
         {newLook && page === "look" && (
           <LookScreen appearance={appearance} isSupporter={appearance.supporterOk} toast={toast}

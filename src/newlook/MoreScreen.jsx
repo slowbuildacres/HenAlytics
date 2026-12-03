@@ -79,7 +79,7 @@ export default function MoreScreen({
         <Row icon={ic(ImageIcon)} title="Photos" onClick={onPhotos} chevron />
         {onProjects && <Row icon={ic(GraduationCap)} title="4-H & FFA" sub={projectsLine} onClick={onProjects} chevron />}
         <Row icon={ic(Trophy)} title="Homestead Games" onClick={onGames} chevron />
-        {onShop && <Row icon={ic(ShoppingCart)} title="Supplies" sub="Feed, chicks, seeds and more from shops we trust" onClick={onShop} chevron />}
+        {onShop && <Row icon={ic(ShoppingCart)} title="Supplies" sub="Well-made gear for your hobbies, from shops we trust" onClick={onShop} chevron />}
       </Card>
 
       <button type="button" onClick={onSupport} style={{
