@@ -23,7 +23,7 @@ import { apiUrl } from "./apiBase.js";
 import { shareImageBlob, shareUrl } from "./shareCard.js";
 import { cleanDelivery, repeatLabel, smsGroupHref, GROUP_TEXT_MAX, cleanPageSettings, ORDER_LIMITS, itemLine, moneyText, orderTotal, orderPrettyDate, PAY_METHODS, cleanHandle, cleanPay, payLabel, payLink, payInstructions, WEEKDAYS, cleanDays, smsHref, orderText } from "./orderShared.js";
 import CustomersPanel from "./Customers.jsx";
-import { ownerMenu, creditChoices, guessCredit, standItems, orderLines, lineTotals, salesFromLines, takeStock, stockOnStand, stockInBack, orderInSales, isoToday } from "./orderSales.js";
+import { ownerMenu, creditChoices, guessCredit, standItems, orderLines, lineTotals, salesFromLines, takeStock, stockOnStand, stockInBack, orderInSales, isoToday, defaultStockSource, orderKey, heldFor, releaseHold, syncHolds } from "./orderSales.js";
 import { cleanSupply, sourceKey, guessPer, baseLabel, harvestUnitOf, measureSource, measureSnaps, sameSnaps, planAll, addDays, LIVE_FROM, BIRTH_DEFAULTS, repeatDates } from "./orderSupply.js";
 import { hobbyAllEntries } from "./allEntries.js";
 import { homeSnaps, homeFromHobbies, standItemFor, putOut } from "./homeInventory.js";
@@ -163,7 +163,7 @@ function PrivateBox({ m, setItem, credits, stand, data }) {
       <SupplyBox m={m} setItem={setItem} stand={stand} data={data} />
       <div style={{ fontSize: 13, color: nl.soft, lineHeight: 1.4 }}>
         {price > 0 && cost != null ? `You make about ${moneyText(price - cost)} on each one. ` : ""}
-        {m.standItemId ? "Picked-up orders take it off your farm stand stock." : ""}
+        {m.standItemId ? "Accepted orders come off your farm stand stock right away and are set aside until pickup." : ""}
       </div>
     </div>
   );
@@ -695,7 +695,7 @@ function UpdateSheet({ req, step, data, onClose, onDone }) {
 }
 
 // The Sales link for an order: a standing order's pickups are each their own.
-export const saleKey = (r) => (r && r.repeat_weeks && r.pickup_date ? `${r.id}@${r.pickup_date}` : r && r.id);
+export const saleKey = orderKey;
 
 // ---------------------------------------------------------------- picked up → Sales
 // Marks the order picked up and, if the owner wants, adds each item to Sales
@@ -709,11 +709,22 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
   const already = orderInSales(data, key);
   // Soap, jars or eggs another hobby keeps for a stand item (At home).
   const homeFor = (standItemId) => (standItemId ? homeFromHobbies(data, isoToday()).filter((e) => { const it = standItemFor(data, e); return it && it.id === standItemId; }) : []);
+  // Set aside when the order was accepted: already off the stand. Shared
+  // out over the order's lines for the same stand item.
+  const heldLeft = new Map();
   const [lines, setLines] = useState(() => orderLines(req, (data.orderPage || {}).menu, data).map((l) => {
+    const it = l.standItemId ? standItems(data).find((x) => x.id === l.standItemId) : null;
+    const q0 = Number(l.qty) || 0;
+    if (it && !heldLeft.has(it.id)) heldLeft.set(it.id, heldFor(it, key));
+    const held = it ? Math.min(q0, heldLeft.get(it.id) || 0) : 0;
+    if (held > 0) {
+      heldLeft.set(it.id, heldLeft.get(it.id) - held);
+      l = { ...l, held, from: q0 > held ? defaultStockSource(it, q0 - held) : "none" };
+      if (q0 <= held) return l;
+    }
     // Not enough on the stand or in back stock, but there's some at home in
     // another hobby: take it from there (so it comes off that count too).
-    const it = l.standItemId ? standItems(data).find((x) => x.id === l.standItemId) : null;
-    const q = Number(l.qty) || 0;
+    const q = q0 - held;
     const home = homeFor(l.standItemId).find((e) => !e.readyOn && e.qty >= q);
     if (it && home && (stockOnStand(it) == null || stockOnStand(it) < q) && stockInBack(it) < q) return { ...l, from: `home:${home.key}` };
     return l;
@@ -731,6 +742,8 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
   const stand = standItems(data);
   const credits = creditChoices(data);
   const setLine = (key, patch) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  // What still has to come out of stock after what was set aside.
+  const restOf = (l) => Math.max(0, (Number(l.qty) || 0) - (l.held || 0));
   const t = lineTotals(lines);
   const go = async () => {
     if (busy) return;
@@ -769,16 +782,29 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
           if (!l.standItemId || l.from === "none") return;
           const it = h && Array.isArray(h.items) ? h.items.find((x) => x && x.id === l.standItemId) : null;
           if (!it) return;
+          const rest = restOf(l);
+          if (!rest) return;
           if (String(l.from).startsWith("home:")) {
             // Move it out from the hobby to the stand, then sell it from there.
             const e = homeFromHobbies(d, isoToday()).find((x) => x.key === l.from.slice(5));
-            if (e) putOut(d, e, Number(l.qty) || 0, isoToday());
-            takeStock(it, Number(l.qty) || 0, "stand");
-          } else takeStock(it, Number(l.qty) || 0, l.from);
+            if (e) putOut(d, e, rest, isoToday());
+            takeStock(it, rest, "stand");
+          } else takeStock(it, rest, l.from);
         });
         return d;
       });
     }
+    // What was set aside for it: picked up, so the hold ends. If they took
+    // fewer than were set aside, the extra goes back on the stand.
+    if (!addOnly || lines.some((l) => l.held)) update((d) => {
+      const h = (d.hobbies || []).find((x) => x && x.id === "farmstand");
+      (h && Array.isArray(h.items) ? h.items : []).forEach((it) => {
+        if (!heldFor(it, key)) return;
+        const used = toSales ? lines.filter((l) => l.standItemId === it.id).reduce((n, l) => n + Math.min(Number(l.qty) || 0, l.held || 0), 0) : Infinity;
+        releaseHold(it, key, used);
+      });
+      return d;
+    });
     const head = addOnly ? "Added to Sales." : req.nextDate ? `Picked up. Next one ${orderPrettyDate(req.nextDate)}.` : "Marked picked up.";
     const nextTxt = req.nextDate ? ` Next one ${orderPrettyDate(req.nextDate)}.` : "";
     onDone(added != null ? `${addOnly ? "Added" : "Picked up."} ${moneyText(added)} ${addOnly ? "to Sales." : "added to Sales."}${nextTxt}` : head);
@@ -827,12 +853,17 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
                         <label><span style={miniLabel}>Eggs in each {l.unit || "one"}</span>
                           <input aria-label={`Eggs in each ${l.unit || "one"}`} type="number" inputMode="numeric" min={1} style={inputStyle} value={l.eggsPer} onChange={(e) => setLine(l.key, { eggsPer: e.target.value })} /></label>
                       )}
-                      {it && (
-                        <label><span style={miniLabel}>Farm stand stock for {it.name}</span>
+                      {it && l.held > 0 && (
+                        <div style={{ fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>
+                          {l.held} already set aside for this order and off the stand.{(Number(l.qty) || 0) < l.held ? ` The other ${l.held - (Number(l.qty) || 0)} go back on the stand.` : ""}
+                        </div>
+                      )}
+                      {it && restOf(l) > 0 && (
+                        <label><span style={miniLabel}>Farm stand stock for {it.name}{l.held > 0 ? " (the rest)" : ""}</span>
                           <select aria-label={`Farm stand stock for ${it.name}`} style={inputStyle} value={l.from} onChange={(e) => setLine(l.key, { from: e.target.value })}>
-                            {stockOnStand(it) != null && <option value="stand">Take {Number(l.qty) || 0} off the stand ({stockOnStand(it)} there)</option>}
-                            {stockInBack(it) > 0 && <option value="back">Take {Number(l.qty) || 0} from back stock ({stockInBack(it)} there)</option>}
-                            {homeFor(it.id).map((e) => <option key={e.key} value={`home:${e.key}`}>Take {Number(l.qty) || 0} from {e.note} ({e.qty} {e.unit} there)</option>)}
+                            {stockOnStand(it) != null && <option value="stand">Take {restOf(l)} off the stand ({stockOnStand(it)} there)</option>}
+                            {stockInBack(it) > 0 && <option value="back">Take {restOf(l)} from back stock ({stockInBack(it)} there)</option>}
+                            {homeFor(it.id).map((e) => <option key={e.key} value={`home:${e.key}`}>Take {restOf(l)} from {e.note} ({e.qty} {e.unit} there)</option>)}
                             <option value="none">Don't change stock</option>
                           </select></label>
                       )}
@@ -1118,11 +1149,37 @@ export default function OrdersScreen({ data, update, user, onBack, onSignIn, onC
   const [showPast, setShowPast] = useState(false);
   const signedIn = !!user;
 
+  // Accepted orders take their farm stand items off the stand right away
+  // (set aside until pickup); declined or cancelled ones put them back.
+  // Only after a list that loaded fine: a missing order counts as removed.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const syncStand = useCallback((list) => {
+    const before = dataRef.current;
+    const h0 = ((before && before.hobbies) || []).find((x) => x && x.id === "farmstand");
+    if (!h0 || !Array.isArray(h0.items)) return;
+    const trial = JSON.parse(JSON.stringify(before));
+    const did = syncHolds(trial, list);
+    const h1 = (trial.hobbies || []).find((x) => x && x.id === "farmstand");
+    if (JSON.stringify(h1.items) === JSON.stringify(h0.items)) return;
+    update((d) => { syncHolds(d, list); return d; });
+    const say = (x) => `${fmtNum(x.qty)}${x.unit && x.unit !== "each" ? ` ${x.unit}` : ""} ${x.name}${x.who ? ` (${x.who})` : ""}`;
+    const msg = [
+      did.took.length ? `Set aside for accepted orders, off the stand: ${did.took.map(say).join(", ")}.` : "",
+      did.returned.length ? `Back on the stand: ${did.returned.map(say).join(", ")}.` : "",
+    ].filter(Boolean).join(" ");
+    if (msg) setToast((t) => (t ? `${t} ${msg}` : msg));
+  }, [update]);
   const load = useCallback(() => {
     if (!signedIn || !op.on) return;
     setErr("");
-    callOrders("list").then((r) => { setReqs(Array.isArray(r.requests) ? r.requests : []); if (onCountChange) onCountChange(); }).catch((e) => { setErr(e.message); setReqs((x) => x || []); });
-  }, [signedIn, op.on, onCountChange]);
+    callOrders("list").then((r) => {
+      const list = Array.isArray(r.requests) ? r.requests : [];
+      setReqs(list);
+      if (Array.isArray(r.requests)) syncStand(list);
+      if (onCountChange) onCountChange();
+    }).catch((e) => { setErr(e.message); setReqs((x) => x || []); });
+  }, [signedIn, op.on, onCountChange, syncStand]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (!toast) return undefined; const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); }, [toast]);
 

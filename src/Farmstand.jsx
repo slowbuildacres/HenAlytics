@@ -669,6 +669,7 @@ function ItemCard({ item, onSell, onEdit, onRestock }) {
   const stockState = computeStockState(item);
   const tracked = stockState !== "untracked";
   const stock = Number(item.stock) || 0;
+  const held = (Array.isArray(item.held) ? item.held : []).reduce((n, h) => n + (h && Number(h.qty) > 0 ? Number(h.qty) : 0), 0);
 
   // Pill colors per state — kept soft so the card doesn't scream when one item
   // is low. "Out" is the only one that uses the alarming accent red.
@@ -703,6 +704,10 @@ function ItemCard({ item, onSell, onEdit, onRestock }) {
         }}>
           {pill.label}
         </div>
+      )}
+      {/* Set aside for accepted orders (src/orderSales.js): already off the count above. */}
+      {held > 0 && (
+        <div style={{ fontSize:12,color:palette.inkSoft }}>+ {held} set aside for orders</div>
       )}
 
       <div style={{ display:"flex",gap:8,fontSize:12 }}>
