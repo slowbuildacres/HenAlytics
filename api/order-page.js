@@ -31,7 +31,7 @@
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY,
 //      ORDER_FORM_SECRET (falls back to UNSUBSCRIBE_TOKEN_SECRET),
 //      STOCK_EMAIL_FROM (default hello@henalytics.com), APP_BASE_URL,
-//      STRIPE_SECRET_KEY (card payments, optional).
+//      STRIPE_CONNECT_SECRET_KEY (card payments, optional; falls back to STRIPE_SECRET_KEY).
 // Table: supabase/migrations/20261111_order_requests.sql (+ 20261203_card_pay.sql)
 // ============================================================================
 

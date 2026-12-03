@@ -29,13 +29,13 @@
 // The customer side (sending them to Stripe's checkout) lives in
 // api/order-page.js: /o/<token>?s=<order>&pay=card.
 //
-// Env: STRIPE_SECRET_KEY, STRIPE_CONNECT_WEBHOOK_SECRET, SUPABASE_URL,
+// Env: STRIPE_CONNECT_SECRET_KEY (the Connect platform account; falls back to STRIPE_SECRET_KEY), STRIPE_CONNECT_WEBHOOK_SECRET, SUPABASE_URL,
 //      SUPABASE_SERVICE_ROLE_KEY, APP_BASE_URL (optional).
 // Table: supabase/migrations/20261203_card_pay.sql
 // ============================================================================
 
 import { getCorsOrigin } from './_cors.js';
-import { stripe, sbRest as rest, verifyStripeSignature, cardAccount, markOrderPaidOnline, ACCT_RE, UUID_RE } from './_lib/cardPay.js';
+import { stripe, sbRest as rest, verifyStripeSignature, cardAccount, markOrderPaidOnline, ACCT_RE, UUID_RE, connectKey } from './_lib/cardPay.js';
 
 export const config = { api: { bodyParser: false } };
 
@@ -129,7 +129,7 @@ export default async function handler(req, res) {
     return res.status(200).end();
   }
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
-  if (!process.env.STRIPE_SECRET_KEY || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return res.status(503).json({ error: "Card payments aren't available yet. Check back soon." });
+  if (!connectKey() || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return res.status(503).json({ error: "Card payments aren't available yet. Check back soon." });
 
   let body = {};
   try { body = JSON.parse((await readRawBody(req)).toString('utf8') || '{}') || {}; } catch (_) { body = {}; }

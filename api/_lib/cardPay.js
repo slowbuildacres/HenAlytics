@@ -29,6 +29,11 @@ export async function sbRest(path, opts = {}) {
   return r.status === 204 ? null : r.json().catch(() => null);
 }
 
+// Card payments run on their own Stripe account (the Henalytics Payments
+// Connect platform), separate from the supporter donations account, so they
+// use STRIPE_CONNECT_SECRET_KEY. Falls back to STRIPE_SECRET_KEY.
+export const connectKey = () => process.env.STRIPE_CONNECT_SECRET_KEY || process.env.STRIPE_SECRET_KEY || '';
+
 // Stripe's form-encoded API. `account` makes the call on a farm's account
 // (Stripe-Account header). Errors carry Stripe's HTTP status in e.status.
 export async function stripe(path, params, { method = 'POST', account, idempotencyKey } = {}) {
@@ -36,7 +41,7 @@ export async function stripe(path, params, { method = 'POST', account, idempoten
   const r = await fetch(`${STRIPE_API}${path}${method !== 'POST' && body ? `?${body}` : ''}`, {
     method,
     headers: {
-      Authorization: `Bearer ${process.env.STRIPE_SECRET_KEY}`,
+      Authorization: `Bearer ${connectKey()}`,
       ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded' } : {}),
       ...(account ? { 'Stripe-Account': account } : {}),
       ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
@@ -78,7 +83,7 @@ export async function cardAccount(homesteadId) {
 // Never throws: no Stripe key, no table yet (migration not run) or any
 // hiccup just means card payments stay off.
 export async function readyCardAccount(homesteadId) {
-  if (!process.env.STRIPE_SECRET_KEY) return null;
+  if (!connectKey()) return null;
   try {
     const a = await cardAccount(homesteadId);
     return a && a.charges_enabled === true ? a : null;
