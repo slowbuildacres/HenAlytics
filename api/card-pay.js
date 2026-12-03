@@ -201,7 +201,6 @@ export default async function handler(req, res) {
       use_case: {
         type: 'account_onboarding',
         account_onboarding: {
-          configurations: ['merchant'],
           refresh_url: `${base}/api/card-pay?step=retry`,
           return_url: `${base}/api/card-pay?step=done`,
         },
