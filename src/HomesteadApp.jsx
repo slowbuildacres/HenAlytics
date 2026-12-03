@@ -143,6 +143,8 @@ import {
 import { computeHarvestValue, plantKey } from "./gardenValue.js";
 import SeedInventory, { needsBuying as seedNeedsBuying, SeedUseModal, matchingPackets, useSeedShop } from "./SeedInventory.jsx";
 import { seedShopUrl, AFFILIATE_DISCLOSURE } from "./affiliate.js";
+import { loadShopLinks } from "./shopLinks.js";
+import ShopScreen from "./newlook/ShopScreen.jsx";
 import { eggInsight } from "./eggInsights.js";
 // 3.0: helpers shared with the new-look screens live in their own files.
 import { computeFeedStatus, feedEntryLbs, FEED_BURN_WINDOW_DAYS } from "./feedSupply.js";
@@ -3593,6 +3595,9 @@ useEffect(() => {
   const [ordersBack, setOrdersBack] = useState("more");
   // New customer order requests (badge on More, notice on Home).
   const orderCount = useOrderCount(data, user);
+  // More › Supplies: affiliate shop links from app_config (src/shopLinks.js).
+  const [shopLinks, setShopLinks] = useState([]);
+  useEffect(() => { let on = true; loadShopLinks().then((l) => { if (on) setShopLinks(Array.isArray(l) ? l : []); }); return () => { on = false; }; }, []);
   const [role, setRole] = useState(null); // "owner" | "member" | null
   // Bumped by the homestead switcher to force the load effect to re-run and
   // pull the newly-selected homestead's data from cloud.
@@ -5565,7 +5570,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
   const nlTab = page === "dash" ? "home"
     : page === "analytics" || page === "year" ? "stats"
     : page === "calendar" ? "calendar"
-    : ["more", "sales", "orders", "journal", "games", "photos", "supporter", "look", "projects", "project", "projectGuide", "projectAet", "import"].includes(page) ? "more"
+    : ["more", "sales", "orders", "journal", "games", "photos", "supporter", "look", "projects", "project", "projectGuide", "projectAet", "import", "shop"].includes(page) ? "more"
     : "home";
   const activeEntry = newLook ? entryForHobby(data.hobbies, activeHobby) : null;
   // Open a hobby (switcher entry). On Stats, switching hobby stays on Stats.
@@ -6557,6 +6562,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
             onLook={() => setPage("look")}
             onProjects={() => setPage("projects")}
             onImport={() => setPage("import")}
+            onShop={shopLinks.length ? () => setPage("shop") : null}
             projectsLine={(() => { const n = projectsOf(data).length; return n ? `${n} project${n === 1 ? "" : "s"}` : "Record books that fill themselves in"; })()}
             onHobbies={() => setModal({ type: "manageHobbies" })}
             onBarn={() => setModal({ type: "barn" })}
@@ -6608,6 +6614,9 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
         )}
         {newLook && page === "import" && (
           <ImportScreen data={data} update={update} toast={toast} onBack={() => setPage("more")} />
+        )}
+        {newLook && page === "shop" && (
+          <ShopScreen shops={shopLinks} onBack={() => setPage("more")} onOpen={openExternalUrl} />
         )}
         {newLook && page === "look" && (
           <LookScreen appearance={appearance} isSupporter={appearance.supporterOk} toast={toast}
