@@ -20,17 +20,24 @@
 //     honeypot field stop simple bots.
 //   • Limits: 5 requests an hour per visitor per homestead (salted IP hash,
 //     never the IP itself), 60 a day per homestead.
-//   • No payments, no customer accounts. Customer emails are only used to
-//     reply about their request (and the list, if they asked to join).
+//   • No customer accounts. Customer emails are only used to reply about
+//     their request (and the list, if they asked to join).
+//   • Payments: customers pay the farm directly (Venmo, cash...). If the farm
+//     turned on card payments (api/card-pay.js) and its Stripe account can
+//     take them, ?s=<order>&pay=card sends the customer to Stripe's own
+//     checkout page on the farm's Stripe account. No card details ever touch
+//     Henalytics; the webhook in api/card-pay.js marks the order paid.
 //
 // Env: SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY,
 //      ORDER_FORM_SECRET (falls back to UNSUBSCRIBE_TOKEN_SECRET),
-//      STOCK_EMAIL_FROM (default hello@henalytics.com), APP_BASE_URL.
-// Table: supabase/migrations/20261111_order_requests.sql
+//      STOCK_EMAIL_FROM (default hello@henalytics.com), APP_BASE_URL,
+//      STRIPE_SECRET_KEY (card payments, optional).
+// Table: supabase/migrations/20261111_order_requests.sql (+ 20261203_card_pay.sql)
 // ============================================================================
 
 import crypto from 'node:crypto';
-import { ORDER_TOKEN_RE, ORDER_LIMITS, cleanPageSettings, cleanRequest, buildOwnerEmail, buildCustomerEmail, esc, moneyText, itemLine, payOptions, payInstructions, orderTotal, payLabel, pickupDates, orderPrettyDate, WEEKDAYS, cleanDays, REPEAT_WEEKS, repeatLabel, plural, fromLine } from '../src/orderShared.js';
+import { ORDER_TOKEN_RE, ORDER_LIMITS, cleanPageSettings, cleanRequest, buildOwnerEmail, buildCustomerEmail, esc, moneyText, itemLine, payOptions, payInstructions, orderTotal, payLabel, pickupDates, orderPrettyDate, WEEKDAYS, cleanDays, REPEAT_WEEKS, repeatLabel, plural, fromLine, cardCharge, cents } from '../src/orderShared.js';
+import { readyCardAccount, stripe, markOrderPaidOnline, CHECKOUT_ID_RE } from './_lib/cardPay.js';
 import { planAll, sourceKey, takesPreorders, publicSupply, perUnit, estimateRequest, addDays, daysBetween, HORIZON } from '../src/orderSupply.js';
 
 const SITE = 'https://henalytics.com';
@@ -121,7 +128,11 @@ async function findPage(token, byId, statusOnly) {
   const op = cleanPageSettings(row.op);
   if ((!op.on && !statusOnly) || (!byId && op.token !== token)) return null;
   const farm = String(row.fromName || row.farm || '').trim().slice(0, 60) || 'Our farm stand';
-  return { id: row.id, farm, op, today: usToday(), orderReady: row.orderReady || new Map(), replyTo: /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(String(row.replyTo || '')) ? String(row.replyTo) : '' };
+  // Card payments online: only when the farm's Stripe account can take them
+  // right now. Otherwise customers never see the option.
+  const card = op.pay.online ? await readyCardAccount(row.id) : null;
+  if (!card) op.pay.online = false;
+  return { id: row.id, farm, op, card, today: usToday(), orderReady: row.orderReady || new Map(), replyTo: /^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(String(row.replyTo || '')) ? String(row.replyTo) : '' };
 }
 
 // ---------------------------------------------------------------- HTML
@@ -190,8 +201,8 @@ function orderPageHtml(page, token, { error, values = {} } = {}) {
   const v = (k) => esc(values[k] || '');
   const pays = payOptions(op);
   const payHtml = pays.length ? `<fieldset style="border:none;padding:0;margin:0"><legend style="font-weight:600;font-size:14px;margin:12px 2px 6px">How will you pay?</legend>
-  <div class="pay">${pays.map((m) => `<label><input type="radio" name="payMethod" value="${m.id}" required${values.payMethod === m.id ? ' checked' : ''}> ${esc(m.label)}${m.id === 'venmo' ? ` <small>@${esc(m.handleValue)}</small>` : m.id === 'cashapp' ? ` <small>$${esc(m.handleValue)}</small>` : ''}</label>`).join('')}</div>
-  <p class="soft" style="margin:8px 2px 0">${op.payWhen === 'accepted' ? `You'll pay ${esc(farm)} directly once they accept your order.` : `After you send this, you'll see how to pay ${esc(farm)} directly.`} Payments go straight to ${esc(farm)}, not through Henalytics.</p></fieldset>` : '';
+  <div class="pay">${pays.map((m) => `<label><input type="radio" name="payMethod" value="${m.id}" required${values.payMethod === m.id ? ' checked' : ''}> <span>${esc(m.label)}${m.id === 'venmo' ? ` <small>@${esc(m.handleValue)}</small>` : m.id === 'cashapp' ? ` <small>$${esc(m.handleValue)}</small>` : m.id === 'online' ? `<small style="display:block">Secure checkout by Stripe${op.pay.feesOn ? ', small card fee added' : ''}</small>` : ''}</span></label>`).join('')}</div>
+  <p class="soft" style="margin:8px 2px 0">${op.payWhen === 'accepted' ? `You'll pay ${esc(farm)} once they accept your order.` : `After you send this, you'll see how to pay ${esc(farm)}.`} ${op.pay.online ? `Payments go straight to ${esc(farm)}. Cards are handled by Stripe.` : `Payments go straight to ${esc(farm)}, not through Henalytics.`}</p></fieldset>` : '';
   const menuHtml = avail.map((m) => {
     const out = Number.isFinite(m.left) && m.left <= 0;
     const max = Math.min(ORDER_LIMITS.qty, Number.isFinite(m.left) ? m.left : ORDER_LIMITS.qty, m.maxEach || ORDER_LIMITS.qty);
@@ -321,7 +332,7 @@ ${back}
 ${joined ? `<p class="soft">You'll also get their "what's fresh" emails.</p>` : ''}
 ${row.text_ok ? `<p class="soft">They may text you at ${esc(row.phone)} about this order.</p>` : ''}
 ${link ? `<p><a class="btn alt link" href="${esc(link)}">Check on your order anytime</a></p><p class="soft" style="margin-top:6px">Save this link. ${row.repeat_weeks ? 'You can stop your standing order there too.' : 'You can cancel there if plans change.'}</p>` : ''}
-${payBlock(page, row)}</div>`;
+${payBlock(page, token, row)}</div>`;
   return shell(`${page.farm} · Thank you`, `${body}<p style="text-align:center"><a href="/o/${token}" style="color:inherit">Back to ${esc(page.farm)}</a></p>`);
 }
 
@@ -334,7 +345,7 @@ const STATUS_TEXT = {
   declined: (f) => `${f} couldn't fill this one.`,
   cancelled: () => 'You cancelled this order.',
 };
-function statusHtml(page, token, row, { notice } = {}) {
+function statusHtml(page, token, row, { notice, paying } = {}) {
   const ts = String(Date.now());
   const sig = formSig(token, ts);
   const items = (row.items || []).map((i) => `<li>${esc(itemLine(i))}</li>`).join('');
@@ -357,7 +368,7 @@ ${items ? `<ul>${items}</ul>` : ''}${row.note ? `<p class="soft">Your note: ${es
 ${whenLine(row) ? `<p class="soft">${esc(whenLine(row))}${row.address ? ` · ${esc(row.address)}` : ''}</p>` : ''}
 ${est ? `<p class="est">${esc(est)} <span class="soft">An estimate; they'll confirm.</span></p>` : ''}
 ${open && row.owner_message ? `<p class="soft">From ${esc(page.farm)}: ${esc(row.owner_message)}</p>` : ''}
-${open ? payBlock(page, row) : ''}
+${open ? payBlock(page, token, row, { paying }) : ''}
 ${open && row.repeat_weeks ? form('stop', 'Stop my standing order after this one', true) : ''}
 ${open && row.status !== 'ready' ? form('cancel', row.repeat_weeks ? 'Cancel the whole standing order' : 'Cancel this order', true) : ''}</div>
 ${pageLink ? `<p style="text-align:center"><a href="${pageLink}" style="color:inherit">${open ? 'Order something else' : 'Order again'} from ${esc(page.farm)}</a></p>` : ''}`;
@@ -365,25 +376,113 @@ ${pageLink ? `<p style="text-align:center"><a href="${pageLink}" style="color:in
 }
 
 // How to pay, right after ordering (or a note that it comes later).
-function payBlock(page, row) {
-  const none = `<p class="soft">No payment was taken. Settle up with them when you ${row.fulfil === 'delivery' ? 'get your order' : 'pick up'}.</p>`;
+// paying: they just came back from Stripe and it isn't confirmed yet.
+function payBlock(page, token, row, { paying } = {}) {
+  const pickup = row.fulfil === 'delivery' ? 'get your order' : 'pick up';
+  const none = `<p class="soft">No payment was taken. Settle up with them when you ${pickup}.</p>`;
   if (!row.pay_method) return none;
-  if (row.paid) return `<p class="soft">Marked paid with ${esc(payLabel(row.pay_method))}. Thanks!</p>`;
+  if (row.paid) return `<p class="soft">${row.pay_method === 'online' ? 'Paid by card.' : `Marked paid with ${esc(payLabel(row.pay_method))}.`} Thanks!</p>`;
+  if (paying) return '';
   const total = orderTotal(row.items);
   if (page.op.payWhen === 'accepted' && !['accepted', 'ready'].includes(row.status)) {
-    return `<p class="soft">You picked ${esc(payLabel(row.pay_method))}. Once ${esc(page.farm)} accepts your order, they'll email you how to pay${total != null ? ` (about ${esc(moneyText(total))})` : ''}.</p>`;
+    const later = row.pay_method === 'online' && page.card ? cardCharge(total, page.op.pay.feesOn) : null;
+    return `<p class="soft">You picked ${esc(payLabel(row.pay_method))}. Once ${esc(page.farm)} accepts your order, they'll email you how to pay${later ? ` (${esc(cents(later.charge))}${later.extra ? ', with the card fee' : ''})` : total != null ? ` (about ${esc(moneyText(total))})` : ''}.</p>`;
   }
   // No total yet (they wrote what they want in the note): don't ask them to
   // pay an unknown amount. The accepted email carries the pay button.
   if (total == null) {
     return `<p class="soft">You picked ${esc(payLabel(row.pay_method))}. ${esc(page.farm)} will confirm the total and send you how to pay when they accept your order.</p>`;
   }
+  // Card online: on the farm's own Stripe account, through Stripe's checkout.
+  const c = page.card && page.op.pay.online && row.status_token ? cardCharge(total, page.op.pay.feesOn) : null;
+  const cardUrl = c ? `/o/${token}?s=${row.status_token}&pay=card` : '';
+  const others = payOptions(page.op).some((m) => m.id !== 'online');
+  if (row.pay_method === 'online') {
+    if (!c) return `<p class="soft">You picked paying by card online, but that isn't available for this order right now. Settle up with ${esc(page.farm)} when you ${pickup}.</p>`;
+    return `<div class="paybox"><b>Pay by card</b>
+<p style="margin:6px 0 0">${c.extra ? `${esc(cents(c.goods))} order + ${esc(cents(c.extra))} card fee = <b>${esc(cents(c.charge))}</b>` : `Total: <b>${esc(cents(c.charge))}</b>`}${row.repeat_weeks ? " That's for this one; each time is paid on its own." : ''}</p>
+<a class="btn link" href="${esc(cardUrl)}">Pay ${esc(cents(c.charge))} by card</a>
+<p class="soft" style="margin:8px 0 0">Secure checkout by Stripe. Your money goes to ${esc(page.farm)}${page.op.payWhen === 'order' ? `, and if they can't fill the order, they'll refund it` : ''}.${others ? ` Rather pay another way? That's fine too, just let ${esc(page.farm)} know.` : ''}</p>
+<p class="soft" style="margin:8px 0 0;font-size:13px">A small 1.5% of card payments helps keep Henalytics, the app ${esc(page.farm)} uses for orders, running. Henalytics never sees your card.</p></div>`;
+  }
   const p = payInstructions({ method: row.pay_method, op: page.op, amount: total, farm: page.farm, delivery: row.fulfil === 'delivery' });
-  if (!p) return none;
+  if (!p && !c) return none;
+  const orCard = c ? `<p class="soft" style="margin:10px 0 0">Rather pay by card? <a href="${esc(cardUrl)}" style="color:inherit;font-weight:600">Pay ${esc(cents(c.charge))} by card online</a>${c.extra ? ` (includes a ${esc(cents(c.extra))} card fee)` : ''}.</p>` : '';
+  if (!p) return `<div class="paybox"><b>How to pay</b>${orCard}</div>`;
   return `<div class="paybox"><b>How to pay</b><p style="margin:6px 0 0">${esc(p.line)}${row.repeat_weeks ? " That's for this one; each time is paid on its own." : ''}</p>
 ${p.link ? `<a class="btn link" href="${esc(p.link)}" rel="noopener">${esc(p.button)}</a><p class="soft" style="margin:8px 0 0">Opens the app on your phone. If it doesn't, send it to the name above.</p>` : ''}
 ${['venmo', 'cashapp', 'paypal', 'zelle'].includes(row.pay_method) ? `<p class="soft" style="margin:8px 0 0">Check the name before you send. If ${esc(page.farm)} can't fill the order, they'll send your money back.</p>` : ''}
-<p class="soft" style="margin:8px 0 0;font-size:13px">Payments go straight to ${esc(page.farm)}. Henalytics doesn't process, hold or refund payments.</p></div>`;
+${orCard}
+<p class="soft" style="margin:8px 0 0;font-size:13px">${c ? `Payments go straight to ${esc(page.farm)}. Cards are handled by Stripe; Henalytics doesn't hold or refund payments.` : `Payments go straight to ${esc(page.farm)}. Henalytics doesn't process, hold or refund payments.`}</p></div>`;
+}
+
+// ---------------------------------------------------------------- card checkout
+// Sends the customer to Stripe's checkout for this order, on the farm's own
+// Stripe account (a direct charge; Henalytics' 1.5% is the application fee).
+// → { url } to redirect to, or { notice } to show on their order page.
+const plainText = (t, n) => String(t == null ? '' : t).replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
+export async function startCardCheckout(page, token, row) {
+  const farm = page.farm;
+  if (!['new', 'accepted', 'ready'].includes(row.status)) return { notice: "This order is closed, so there's nothing to pay." };
+  if (row.paid) return { notice: 'This order is already marked paid. Thanks!' };
+  if (!page.card || !page.op.pay.online || !row.status_token) return { notice: `${farm} isn't taking cards online right now. You can still pay them another way.` };
+  if (page.op.payWhen === 'accepted' && !['accepted', 'ready'].includes(row.status)) return { notice: `You can pay once ${farm} accepts your order. They'll email you.` };
+  const c = cardCharge(orderTotal(row.items), page.op.pay.feesOn);
+  if (!c) return { notice: `${farm} will confirm the total first. You can pay them when you ${row.fulfil === 'delivery' ? 'get your order' : 'pick up'}.` };
+  const back = `${SITE}/o/${token}?s=${row.status_token}`;
+  const what = plainText((row.items || []).map(itemLine).join(', '), 400);
+  const params = {
+    mode: 'payment',
+    submit_type: 'pay',
+    'payment_method_types[0]': 'card',
+    'line_items[0][quantity]': '1',
+    'line_items[0][price_data][currency]': 'usd',
+    'line_items[0][price_data][unit_amount]': String(c.goods),
+    'line_items[0][price_data][product_data][name]': plainText(`Order from ${farm}`, 120),
+    ...(what ? { 'line_items[0][price_data][product_data][description]': what } : {}),
+    ...(c.extra > 0 ? {
+      'line_items[1][quantity]': '1',
+      'line_items[1][price_data][currency]': 'usd',
+      'line_items[1][price_data][unit_amount]': String(c.extra),
+      'line_items[1][price_data][product_data][name]': 'Card fee',
+    } : {}),
+    'payment_intent_data[application_fee_amount]': String(c.appFee),
+    'payment_intent_data[description]': plainText(`${row.customer_name || 'Order'}: ${what || 'order'}`, 300),
+    'payment_intent_data[metadata][type]': 'order_card',
+    'payment_intent_data[metadata][homestead_id]': page.id,
+    'payment_intent_data[metadata][order_id]': row.id,
+    'metadata[type]': 'order_card',
+    'metadata[homestead_id]': page.id,
+    'metadata[order_id]': row.id,
+    ...(row.email ? { customer_email: row.email } : {}),
+    success_url: `${back}&paid=1&cs={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${back}&card=back`,
+    expires_at: String(Math.floor(Date.now() / 1000) + 3600),
+  };
+  try {
+    const session = await stripe('/checkout/sessions', params, { account: page.card.account_id });
+    if (session && typeof session.url === 'string' && /^https:\/\//.test(session.url)) return { url: session.url };
+  } catch (e) { console.error('[order-page] card checkout', e && e.message); }
+  return { notice: "Paying by card isn't working right now. Please try again in a few minutes, or pay another way." };
+}
+
+// Back from Stripe (?paid=1&cs=<session>): check with Stripe and mark it paid
+// right away, so it doesn't wait on the webhook. true when confirmed.
+export async function confirmCardReturn(page, row, cs) {
+  if (row.paid && row.pay_method === 'online') return true;
+  const account = (page.card && page.card.account_id) || ((await readyCardAccount(page.id)) || {}).account_id;
+  if (!account || typeof cs !== 'string' || !CHECKOUT_ID_RE.test(cs)) return false;
+  try {
+    const s = await stripe(`/checkout/sessions/${cs}`, null, { method: 'GET', account });
+    if (!s || s.payment_status !== 'paid' || !s.metadata || s.metadata.order_id !== row.id || s.metadata.homestead_id !== page.id) return false;
+    await markOrderPaidOnline(page.id, row.id);
+    row.paid = true;
+    row.pay_method = 'online';
+    return true;
+  } catch (e) {
+    console.error('[order-page] card return', e && e.message);
+    return false;
+  }
 }
 
 const notFound = () => shell('Order page not found', `<h1>This order page isn't available</h1><div class="card"><p>The farm may have turned it off or made a new link. Ask them for the current one.</p></div>`);
@@ -537,19 +636,38 @@ export default async function handler(req, res) {
   if (stToken) {
     let row = null;
     try {
-      const found = await rest(`order_requests?select=id,kind,status,customer_name,items,note,pickup_date,owner_message,pay_method,paid,repeat_weeks,fulfil,address,status_token&homestead_id=eq.${page.id}&status_token=eq.${stToken}&kind=eq.order&limit=1`);
+      const found = await rest(`order_requests?select=id,kind,status,customer_name,email,items,note,pickup_date,owner_message,pay_method,paid,repeat_weeks,fulfil,address,status_token&homestead_id=eq.${page.id}&status_token=eq.${stToken}&kind=eq.order&limit=1`);
       row = Array.isArray(found) ? found[0] : null;
     } catch (e) { console.error('[order-page] status', e); }
     if (!row) return send(404, shell('Order not found', `<h1>We couldn't find that order</h1><div class="card"><p>The link may be old. Ask ${esc(page.farm)}, or <a href="/o/${token}">send a new request</a>.</p></div>`));
-    if (req.method !== 'POST') return send(200, statusHtml(page, token, row, { notice: req.query && req.query.again === '1' ? 'You already sent this order, so it went in once. Here it is.' : '' }));
+    if (req.method !== 'POST') {
+      const q = req.query || {};
+      // "Pay by card": off to Stripe's checkout (GET only: a HEAD or a link
+      // preview never starts one).
+      if (q.pay === 'card' && req.method === 'GET') {
+        const r = await startCardCheckout(page, token, row);
+        if (r.url) { res.setHeader('Location', r.url); res.setHeader('Cache-Control', 'no-store'); return res.status(303).send(''); }
+        return send(200, statusHtml(page, token, row, { notice: r.notice }));
+      }
+      if (q.paid === '1') {
+        const ok = await confirmCardReturn(page, row, q.cs);
+        return send(200, statusHtml(page, token, row, ok
+          ? { notice: 'Thanks! Your card payment went through.' }
+          : { notice: "Thanks! Stripe is confirming your card payment. It'll show as paid here in a minute, so there's no need to pay again.", paying: true }));
+      }
+      const notice = q.again === '1' ? 'You already sent this order, so it went in once. Here it is.'
+        : q.card === 'back' ? 'No card payment was made. You can pay whenever you like.' : '';
+      return send(200, statusHtml(page, token, row, { notice }));
+    }
     if (!signed()) return send(400, statusHtml(page, token, row, { notice: 'Something went wrong. Please try again.' }));
     const open = ['new', 'accepted', 'ready'].includes(row.status);
     let notice = '';
     if (b.act === 'cancel' && open && row.status !== 'ready') {
       await rest(`order_requests?id=eq.${row.id}&homestead_id=eq.${page.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ status: 'cancelled', updated_at: new Date().toISOString() }) });
       row.status = 'cancelled';
-      notice = `Cancelled. ${page.farm} can see that in their orders.`;
-      await notifyOwner(page, { ...row, kind: 'order', note: 'Cancelled this order.', email: '', customer_name: row.customer_name }, `${row.customer_name} cancelled their order`).catch(() => {});
+      const paidCard = row.paid && row.pay_method === 'online';
+      notice = `Cancelled. ${page.farm} can see that in their orders.${paidCard ? ` You paid by card, so ${page.farm} will refund it. Reach out to them if you don't hear back.` : ''}`;
+      await notifyOwner(page, { ...row, kind: 'order', note: `Cancelled this order.${paidCard ? ' They paid by card online: refund it from your Stripe dashboard (Payments).' : ''}`, email: '', customer_name: row.customer_name }, `${row.customer_name} cancelled their order`).catch(() => {});
     } else if (b.act === 'stop' && open && row.repeat_weeks) {
       await rest(`order_requests?id=eq.${row.id}&homestead_id=eq.${page.id}`, { method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ repeat_weeks: null, updated_at: new Date().toISOString() }) });
       row.repeat_weeks = null;

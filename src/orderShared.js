@@ -17,7 +17,11 @@
 //     joinList, joinGroupId,           // "Get our what's fresh emails"
 //     emailMe,                         // email the owner on each request
 //     pay: { cash, card, check,        // true/false
-//            venmo, cashapp, paypal, zelle },  // the farm's handle, or ''
+//            venmo, cashapp, paypal, zelle,   // the farm's handle, or ''
+//            online, feesOn },        // card online through Stripe (only
+//                                     // shown once the farm's Stripe account
+//                                     // can take payments, api/card-pay.js);
+//                                     // feesOn adds the fees to their total
 //     payWhen,                         // 'order' (right away) | 'accepted'
 //     pickupDays: [0..6],              // weekdays for pickup (Sun=0); [] = any
 //     paused, pausedNote,              // stop taking orders for a while
@@ -29,6 +33,8 @@
 // Menu items can also have maxEach: the most one order can ask for.
 // Customers pay the farm directly (Venmo, Cash App, cash...). Henalytics
 // only shows the farm's handle and a prefilled link; it never sees money.
+// Optional card payments online go through Stripe to the farm's own Stripe
+// account (api/card-pay.js); Henalytics only gets its 1.5% fee from Stripe.
 // Requests customers send live in public.order_requests (see
 // supabase/migrations/20261111_order_requests.sql).
 // No money changes hands: it's a request, the owner accepts or declines.
@@ -85,6 +91,9 @@ export const PAY_METHODS = [
   { id: 'paypal', label: 'PayPal', handle: true },
   { id: 'zelle', label: 'Zelle', handle: true },
   { id: 'card', label: 'Card at pickup' },
+  // Card online through Stripe (api/card-pay.js): only offered once the
+  // farm's own Stripe account is set up and can take payments.
+  { id: 'online', label: 'Card (pay online)' },
   { id: 'check', label: 'Check' },
 ];
 export const PAY_IDS = PAY_METHODS.map((m) => m.id);
@@ -103,7 +112,9 @@ export function cleanHandle(id, v) {
 export function cleanPay(p) {
   const o = p && typeof p === 'object' ? p : {};
   return {
-    cash: o.cash === true, card: o.card === true, check: o.check === true,
+    cash: o.cash === true, card: o.card === true, check: o.check === true, online: o.online === true,
+    // Card online: add Stripe's fee and the Henalytics fee to the customer's total.
+    feesOn: o.feesOn === true,
     venmo: cleanHandle('venmo', o.venmo), cashapp: cleanHandle('cashapp', o.cashapp),
     paypal: cleanHandle('paypal', o.paypal), zelle: cleanHandle('zelle', o.zelle),
   };
@@ -125,8 +136,38 @@ export function payLink(id, handle, amount, note) {
   if (id === 'paypal') return `https://paypal.me/${encodeURIComponent(h)}${a ? `/${a}USD` : ''}`;
   return '';
 }
-// What to tell the customer about paying: { line, link, button }.
-export function payInstructions({ method, op, amount, farm, delivery }) {
+// ---------------------------------------------------------------- card online
+// Henalytics' 1.5% on card payments taken online (it helps keep the app
+// running). Stripe's own card fee is separate and goes to Stripe.
+export const CARD_APP_FEE = 0.015;
+// Stripe's standard US card rate, to estimate its fee.
+export const STRIPE_PCT = 0.029, STRIPE_FIXED = 30;
+// Stripe won't charge a card less than 50 cents.
+export const CARD_MIN = 50;
+// For an order total in dollars: what the card is charged, all in cents, or
+// null when there's nothing to charge (no total, or under 50 cents).
+//   goods   the order itself
+//   extra   added to the customer's total when the farm passes the fees on
+//   charge  what the card is charged
+//   appFee  Henalytics' 1.5% of the charge
+export function cardCharge(total, feesOn) {
+  const n = Number(total);
+  const goods = Number.isFinite(n) ? Math.round(n * 100) : 0;
+  if (!(goods > 0)) return null;
+  // Passing the fees on: gross up so the farm still gets about the full
+  // order after Stripe's fee and the 1.5%.
+  const charge = feesOn ? Math.ceil((goods + STRIPE_FIXED) / (1 - STRIPE_PCT - CARD_APP_FEE)) : goods;
+  if (charge < CARD_MIN) return null;
+  return { goods, extra: charge - goods, charge, appFee: Math.max(1, Math.round(charge * CARD_APP_FEE)) };
+}
+// About what reaches the farm from a cardCharge() result, in cents (Stripe's
+// fee is an estimate: the standard US rate).
+export const stripeFeeCents = (charge) => Math.round(charge * STRIPE_PCT) + STRIPE_FIXED;
+export const cardNet = (c) => (c ? c.charge - stripeFeeCents(c.charge) - c.appFee : 0);
+
+// What to tell the customer about paying: { line, link, button, online }.
+// payUrl: the order's own "pay by card" link (status page + &pay=card).
+export function payInstructions({ method, op, amount, farm, delivery, payUrl }) {
   const opt = payOptions(op).find((m) => m.id === method);
   if (!opt) return null;
   const money = Number(amount) > 0 ? moneyText(amount) : '';
@@ -142,6 +183,13 @@ export function payInstructions({ method, op, amount, farm, delivery }) {
   if (opt.id === 'cash') return { line: delivery ? `Have ${money ? `${money} in cash` : 'cash'} ready ${when}.` : `Bring ${money ? `${money} in cash` : 'cash'} ${when}.`, link: '', button: '' };
   if (opt.id === 'check') return { line: delivery ? `Have a check${money ? ` for ${money}` : ''} ready ${when}.` : `Bring a check${money ? ` for ${money}` : ''} ${when}.`, link: '', button: '' };
   if (opt.id === 'card') return { line: `Pay by card ${when}.`, link: '', button: '' };
+  if (opt.id === 'online') {
+    const c = cardCharge(amount, cleanPay(op && op.pay).feesOn);
+    // No total to charge (they wrote what they want in a note): settle up.
+    if (!c) return { line: `${f} will let you know the total. You can pay them ${delivery ? 'when it comes' : 'when you pick up'}.`, link: '', button: '', online: true };
+    const all = cents(c.charge);
+    return { line: `Pay ${all} by card on Stripe's secure checkout.${c.extra ? ` That's ${cents(c.goods)} for the order plus a ${cents(c.extra)} card fee.` : ''}`, link: payUrl || '', button: payUrl ? `Pay ${all} by card` : '', online: true };
+  }
   return null;
 }
 
@@ -259,6 +307,8 @@ export function moneyText(n) {
   if (!Number.isFinite(Number(n))) return '';
   return `$${Number(n).toFixed(2).replace(/\.00$/, '')}`;
 }
+// Cents → "$10.76" (always with cents, for card amounts).
+export const cents = (c) => `$${(Math.round(Number(c) || 0) / 100).toFixed(2)}`;
 // "loaf" → "loaves", "jar" → "jars"; "dozen", "lb" and "oz" stay.
 export function plural(unit, n) {
   const u = String(unit || '').trim();
@@ -322,13 +372,13 @@ export function buildCustomerEmail({ status, farmName, items, note, pickupDate, 
   const msg = clip(message, ORDER_LIMITS.message);
   const when = prettyDate(pickupDate);
   const payNow = status !== 'declined' && !(status === 'received' && pay && pay.op && pay.op.payWhen === 'accepted');
-  const p = pay && pay.method && !pay.paid && payNow ? payInstructions({ method: pay.method, op: pay.op, amount: orderTotal(items), farm, delivery: !!address }) : null;
+  const p = pay && pay.method && !pay.paid && payNow ? payInstructions({ method: pay.method, op: pay.op, amount: orderTotal(items), farm, delivery: !!address, payUrl: statusUrl ? `${statusUrl}&pay=card` : '' }) : null;
   // Sent right away but they'll pay once it's accepted: say so, instead of
   // "no payment was taken".
   const payLater = status === 'received' && pay && pay.method && pay.op && pay.op.payWhen === 'accepted' ? `You'll get how to pay once ${farm} accepts it.` : '';
-  const refund = pay && status === 'declined' && ['venmo', 'cashapp', 'paypal', 'zelle'].includes(pay.method) && (pay.paid || (pay.op && pay.op.payWhen !== 'accepted'))
+  const refund = pay && status === 'declined' && ['venmo', 'cashapp', 'paypal', 'zelle', 'online'].includes(pay.method) && (pay.paid || (pay.op && pay.op.payWhen !== 'accepted'))
     ? `If you already paid, ${farm} will send it back.` : '';
-  const payHtml = p ? `<div style="margin:12px 0;padding:12px 14px;border:1px solid #2C181022;border-radius:12px"><p style="font-size:15px;margin:0 0 ${p.link ? 10 : 0}px"><b>Paying:</b> ${esc(p.line)}${repeatWeeks ? ' That\'s for this one; each time is paid on its own.' : ''}${pay.op && pay.op.payWhen === 'order' ? ' (If you already paid, you\'re all set.)' : ''}</p>${p.link ? `<a href="${esc(p.link)}" style="display:inline-block;background:#E8B547;color:#2C1810;text-decoration:none;padding:11px 16px;border-radius:12px;font-weight:700">${esc(p.button)}</a>` : ''}<p style="font-size:12px;color:#5C4530;margin:10px 0 0">Check the name before you send. Payments go straight to ${esc(farm)}; Henalytics doesn't process, hold or refund payments.</p></div>` : '';
+  const payHtml = p ? `<div style="margin:12px 0;padding:12px 14px;border:1px solid #2C181022;border-radius:12px"><p style="font-size:15px;margin:0 0 ${p.link ? 10 : 0}px"><b>Paying:</b> ${esc(p.line)}${repeatWeeks ? ' That\'s for this one; each time is paid on its own.' : ''}${pay.op && pay.op.payWhen === 'order' ? ' (If you already paid, you\'re all set.)' : ''}</p>${p.link ? `<a href="${esc(p.link)}" style="display:inline-block;background:#E8B547;color:#2C1810;text-decoration:none;padding:11px 16px;border-radius:12px;font-weight:700">${esc(p.button)}</a>` : ''}<p style="font-size:12px;color:#5C4530;margin:10px 0 0">${p.online ? `Card payments are processed securely by Stripe and go to ${esc(farm)}. A small 1.5% fee helps keep Henalytics, the app ${esc(farm)} uses, running. Prefer another way? Reply to this email.` : `Check the name before you send. Payments go straight to ${esc(farm)}; Henalytics doesn't process, hold or refund payments.`}</p></div>` : '';
   const html = wrap(`
 <h1 style="font-family:Georgia,serif;font-weight:400;font-size:24px;margin:0 0 10px">${esc(h.subject)}</h1>
 <p style="font-size:15px;line-height:1.5;margin:0 0 10px">${esc(h.lead)}</p>
@@ -342,7 +392,7 @@ ${payHtml}
 ${statusUrl ? `<p style="font-size:14px;margin:10px 0 0"><a href="${esc(statusUrl)}" style="color:#2C1810">Check on your order</a></p>` : ''}${refund ? `<p style="font-size:14px;margin:6px 0">${esc(refund)}</p>` : ''}
 <p style="font-size:13px;color:#5C4530;margin:14px 0 0">Questions? Just reply to this email.${payLater ? ` ${esc(payLater)}` : p || refund ? '' : ` No payment was taken; settle up with ${esc(farm)} directly.`}</p>
 ${orderUrl ? `<p style="font-size:13px;margin:8px 0 0"><a href="${esc(orderUrl)}" style="color:#2C1810">${status === 'declined' ? 'See what else they have' : 'Order again'} from ${esc(farm)}</a></p>` : ''}`);
-  const text = [h.lead, msg, itemsText(items), note ? `Your note: ${note}` : '', when && status !== 'declined' ? `${address ? 'Delivery' : 'Pickup'} you asked for: ${when}${repeatWeeks ? ` (${repeatLabel(repeatWeeks).toLowerCase()})` : ''}` : '', address && status !== 'declined' ? `Delivering to ${address}` : '', pickupText && status !== 'declined' && !address ? pickupText : '', statusUrl ? `Check on your order: ${statusUrl}` : '', p ? `Paying: ${p.line}${repeatWeeks ? " That's for this one; each time is paid on its own." : ''}${p.link ? ` ${p.link}` : ''}\nCheck the name before you send. Payments go straight to ${farm}; Henalytics doesn't process, hold or refund payments.` : '', refund, `Questions? Just reply to this email.${payLater ? ` ${payLater}` : p || refund ? '' : ` No payment was taken; settle up with ${farm} directly.`}`, orderUrl ? `Order again: ${orderUrl}` : ''].filter(Boolean).join('\n\n');
+  const text = [h.lead, msg, itemsText(items), note ? `Your note: ${note}` : '', when && status !== 'declined' ? `${address ? 'Delivery' : 'Pickup'} you asked for: ${when}${repeatWeeks ? ` (${repeatLabel(repeatWeeks).toLowerCase()})` : ''}` : '', address && status !== 'declined' ? `Delivering to ${address}` : '', pickupText && status !== 'declined' && !address ? pickupText : '', statusUrl ? `Check on your order: ${statusUrl}` : '', p ? `Paying: ${p.line}${repeatWeeks ? " That's for this one; each time is paid on its own." : ''}${p.link ? ` ${p.link}` : ''}\n${p.online ? `Card payments are processed securely by Stripe and go to ${farm}. A small 1.5% fee helps keep Henalytics running.` : `Check the name before you send. Payments go straight to ${farm}; Henalytics doesn't process, hold or refund payments.`}` : '', refund, `Questions? Just reply to this email.${payLater ? ` ${payLater}` : p || refund ? '' : ` No payment was taken; settle up with ${farm} directly.`}`, orderUrl ? `Order again: ${orderUrl}` : ''].filter(Boolean).join('\n\n');
   return { subject: h.subject, html, text };
 }
 
