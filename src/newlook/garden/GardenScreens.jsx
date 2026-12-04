@@ -16,7 +16,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   Snowflake, Droplet, ShoppingBasket, Sprout, MoreHorizontal, Share2, BookOpen, Map as MapIcon,
   Package, CalendarDays, MapPin, Trophy, Leaf, ChevronDown, Plus, Archive,
-  Recycle,
+  Recycle, Receipt,
 } from "lucide-react";
 import { nl, font, type } from "../theme.js";
 import { Card, CardHeader, Row, Badge, Button, Sheet } from "../ui.jsx";
@@ -226,7 +226,10 @@ export function GardenToday({ hobby, data, update, setModal, frost, onPlanAnnual
         </button>
       </div>
 
-      <Card><Row first icon={<Ico I={BookOpen} />} title="Everything you've logged" sub="Edit or delete past entries in the Journal" onClick={onOpenJournal} chevron /></Card>
+      <Card>
+        <Row first icon={<Ico I={BookOpen} />} title="Everything you've logged" sub="Edit or delete past entries in the Journal" onClick={onOpenJournal} chevron />
+        <Row icon={<Ico I={Receipt} />} title="Log an expense" sub="Seeds, soil, tools: counts against what your garden grew" onClick={() => setModal({ type: "addExpense", hobbyId: hobby.id })} chevron />
+      </Card>
     </div>
   );
 }
