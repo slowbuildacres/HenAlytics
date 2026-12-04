@@ -132,6 +132,7 @@ export function MeatToday({ hobby, data, update, setModal, onOpenJournal, onTab 
         {recent.length > 0 && <CardHeader title="Latest" />}
         {recent.map((e) => <Row key={e.id} icon={ic(ICONS[e.action] || NotebookPen)} title={entryTitle(e)} sub={e.date === today ? "Today" : prettyDay(e.date)} />)}
         <Row first={!recent.length} icon={ic(BookOpen)} title="Everything you've logged" sub="Edit or delete past entries in the Journal" onClick={onOpenJournal} chevron />
+        <Row icon={ic(Receipt)} title="Log an expense" sub="Feed, chicks, processing, supplies" onClick={() => setModal({ type: "addExpense", hobbyId: hobby.id })} chevron />
       </Card>
 
       <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} label="More meat bird logs" showClose>

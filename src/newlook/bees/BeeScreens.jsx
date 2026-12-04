@@ -155,6 +155,7 @@ export function BeeToday({ hobby, data, setModal, act, onOpenJournal }) {
         {recent.length > 0 && <CardHeader title="Latest" />}
         {recent.map((e) => { const I = ICON[e.action] || NotebookPen; return <Row key={e.id} icon={ic(I)} title={`${name(e.hiveId)}: ${entryText(e)}`} sub={e.date === today ? "Today" : prettyDay(e.date)} />; })}
         <Row first={!recent.length} icon={ic(BookOpen)} title="Everything you've logged" sub="Edit or delete past entries in the Journal" onClick={onOpenJournal} chevron />
+        <Row icon={ic(Receipt)} title="Log an expense" sub="Bees, frames, sugar, treatments" onClick={() => setModal({ type: "addExpense", hobbyId: hobby.id })} chevron />
       </Card>
 
       <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} label="More bee logs" showClose>
