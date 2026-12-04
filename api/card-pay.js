@@ -29,7 +29,7 @@
 // The customer side (sending them to Stripe's checkout) lives in
 // api/order-page.js: /o/<token>?s=<order>&pay=card.
 //
-// Env: STRIPE_CONNECT_SECRET_KEY (the Connect platform account; falls back to STRIPE_SECRET_KEY), STRIPE_CONNECT_WEBHOOK_SECRET, SUPABASE_URL,
+// Env: STRIPE_CONNECT_SECRET_KEY (the Connect platform account), STRIPE_CONNECT_WEBHOOK_SECRET, SUPABASE_URL,
 //      SUPABASE_SERVICE_ROLE_KEY, APP_BASE_URL (optional).
 // Table: supabase/migrations/20261203_card_pay.sql
 // ============================================================================

@@ -31,8 +31,9 @@ export async function sbRest(path, opts = {}) {
 
 // Card payments run on their own Stripe account (the Henalytics Payments
 // Connect platform), separate from the supporter donations account, so they
-// use STRIPE_CONNECT_SECRET_KEY. Falls back to STRIPE_SECRET_KEY.
-export const connectKey = () => process.env.STRIPE_CONNECT_SECRET_KEY || process.env.STRIPE_SECRET_KEY || '';
+// use STRIPE_CONNECT_SECRET_KEY only. Without it, card payments say "not
+// available yet" instead of trying the donations account.
+export const connectKey = () => process.env.STRIPE_CONNECT_SECRET_KEY || '';
 
 // Stripe's form-encoded API. `account` makes the call on a farm's account
 // (Stripe-Account header). Errors carry Stripe's HTTP status in e.status.
