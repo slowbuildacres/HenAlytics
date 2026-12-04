@@ -1767,7 +1767,7 @@ const newId = () => {
 // screenshots, and my time = $200 goal. UPDATE THE RAISED AMOUNT BELOW MANUALLY
 // as tips come in via Stripe. (Auto-pulling from Stripe is a future enhancement.)
 
-const CURRENT_VERSION = 58;
+const CURRENT_VERSION = 59;
 
 // ============================================================================
 // GIVEAWAY_FEATURE — weekly community giveaway popup (Option A, no purchase necessary)
@@ -1884,6 +1884,7 @@ function ReviewPromptModal({ onSure, onLater, onNoThanks }) {
 }
 
 const WHATS_NEW = [
+  "💳 Card payments on your order page (optional) — connect your own Stripe account in Orders › Menu and page settings and customers can pay by card on Stripe's secure checkout. The money goes straight to you: Stripe takes its usual card fee and 1.5% helps keep Henalytics running. You can add the fees to the customer's total, and Venmo, Cash App, cash and the rest still work. Also new: Orders & customers has a shortcut on Home, and accepting an order sets its farm stand items aside right away so they can't be sold twice.",
   "🧺 Farm stand: At the stand and At home — the stand only shows what's out, with Take off the stand any time. At home lists everything made and waiting in one place: back stock, curing soap, jars on the shelf and eggs on hand. Tap Put out at the stand to move some over.",
   "🛍️ Orders, round two — a packing list for each pickup day (tick orders as you bag them, text everyone at once), standing orders (a dozen every Saturday), delivery with an optional fee, a most-per-order limit, accept-on-its-own when there's enough, and \"Email me when it's back\" on sold-out items. Customers get a link to check on their order, cancel it, or stop a standing order. Pre-orders can now come from meat bird batches, hatches, kiddings and litters, and garden crops before they're ready.",
   "📅 Pre-orders that know what you have — on your order page, tell each item where it comes from: your hens (pick which flocks), your goats or cows, a garden crop, a farm stand item, or made to order with a limit per pickup day or week. Customers can order more than you have ready, pick a day further out, and see when it's likely ready, based on what you have and what you've been getting lately. Orders shows when each one should be ready and flags any that may come up short. Set it up in Orders › Menu and page settings › Where it comes from.",
@@ -3595,6 +3596,9 @@ useEffect(() => {
   const [ordersBack, setOrdersBack] = useState("more");
   // New customer order requests (badge on More, notice on Home).
   const orderCount = useOrderCount(data, user);
+  // Home's Orders shortcut: for anyone with an order page on or a Farm Stand
+  // hobby. Orders & customers also stays in More.
+  const ordersShortcut = !!(data.orderPage && data.orderPage.on) || (data.hobbies || []).some((h) => h && !h.hidden && h.type === "farmstand");
   // More › Supplies: curated gear + shops, affiliate tracking from app_config
   // (src/shopLinks.js). null = off (no Supplies row).
   const [supplies, setSupplies] = useState(null);
@@ -4930,7 +4934,8 @@ const nativeBack = React.useCallback(() => {
   const nlParent = () => (page === "project" ? "projects"
     : page === "projectAet" ? "project"
     : page === "projectGuide" ? (nlProjectId ? "project" : "projects")
-    : ["supporter", "look", "projects", "import", "sales", "orders", "journal", "games", "photos"].includes(page) ? "more"
+    : page === "orders" ? (ordersBack === "dash" ? "dash" : ordersBack === "sales" ? "sales" : "more")
+    : ["supporter", "look", "projects", "import", "sales", "journal", "games", "photos"].includes(page) ? "more"
     : page === "year" ? "analytics"
     : page !== "dash" ? "dash" : null);
   // Forms and sheets a screen opened itself (a milk form, a canning batch, a
@@ -4954,7 +4959,7 @@ const nativeBack = React.useCallback(() => {
   if (page !== "home") { setPage("home"); return true; }
   // Home, nothing open — exit the app.
   return false;
-}, [onboardingStep, modal, showWhatsNew, showAppStoreLaunch, showGiveaway, showAccountNudge, showSupporterThanks, showMilestone, showTutorialPrompt, hobbyMenuOpen, page, newLook, logPickerOpen, switcherOpen, nlProjectSection, nlProjectForm, nlProjectLog, nlProjectInfo, nlProjectId]);
+}, [onboardingStep, modal, showWhatsNew, showAppStoreLaunch, showGiveaway, showAccountNudge, showSupporterThanks, showMilestone, showTutorialPrompt, hobbyMenuOpen, page, newLook, logPickerOpen, switcherOpen, nlProjectSection, nlProjectForm, nlProjectLog, nlProjectInfo, nlProjectId, ordersBack]);
 useNativeBackButton(nativeBack);
 // Lets the browser tests press "Android back" (dev builds only).
 if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nativeBack;
@@ -5640,7 +5645,7 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
   const nlGardenHobby = newLook && page === "dash" ? data.hobbies.find((h) => h && h.type === "garden") : null;
   const nlGardenDue = nlGardenHobby ? gardenNewSeasonDue(nlGardenHobby, data) : null;
   const nlNotices = newLook ? [
-    orderCount.total > 0 && page !== "orders" && !ordersNoticeHidden && {
+    orderCount.total > 0 && page !== "orders" && !ordersNoticeHidden && !ordersShortcut && {
       key: "orders", icon: "bag",
       title: orderCount.newOrders ? `${orderCount.newOrders} new order request${orderCount.newOrders === 1 ? "" : "s"}` : `${orderCount.newJoins} ${orderCount.newJoins === 1 ? "person wants" : "people want"} to join your list`,
       sub: ordersMoreLine(orderCount),
@@ -6539,6 +6544,8 @@ if (import.meta.env.DEV && typeof window !== "undefined") window.__henBack = nat
             onManage={() => setModal({ type: "manageHobbies" })}
             support={nlSupport} onOpenSupport={() => setSupportSheetOpen(true)}
             onOpenMore={() => setPage("more")}
+            orders={ordersShortcut ? { newCount: orderCount.total, line: ordersMoreLine(orderCount), on: !!(data.orderPage && data.orderPage.on) } : null}
+            onOpenOrders={() => { setOrdersTab("orders"); setOrdersBack("dash"); setPage("orders"); }}
             HobbyIcon={HobbyIcon}
           />
         )}
