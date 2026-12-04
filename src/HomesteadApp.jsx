@@ -3598,7 +3598,7 @@ useEffect(() => {
   const orderCount = useOrderCount(data, user);
   // Home's Orders shortcut: for anyone with an order page on or a Farm Stand
   // hobby. Orders & customers also stays in More.
-  const ordersShortcut = !!(data.orderPage && data.orderPage.on) || (data.hobbies || []).some((h) => h && !h.hidden && h.type === "farmstand");
+  const ordersShortcut = !!(data && data.orderPage && data.orderPage.on) || ((data && data.hobbies) || []).some((h) => h && !h.hidden && h.type === "farmstand");
   // More › Supplies: curated gear + shops, affiliate tracking from app_config
   // (src/shopLinks.js). null = off (no Supplies row).
   const [supplies, setSupplies] = useState(null);
