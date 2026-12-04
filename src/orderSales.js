@@ -17,7 +17,7 @@
 // ============================================================================
 
 import { cleanMenu, ORDER_LIMITS } from "./orderShared.js";
-import { cleanSupply } from "./orderSupply.js";
+import { cleanSupply, daysBetween } from "./orderSupply.js";
 
 export const CREDIT_TYPES = [
   { id: "farmstand", label: "Farm stand", hobby: "farmstand" },
@@ -223,3 +223,98 @@ export function salesFromLines(lines, { req, date, buyerId = null, now = Date.no
 }
 
 export const orderInSales = (data, reqId) => !!reqId && Array.isArray(data && data.sales) && data.sales.some((s) => s && s.fromOrder === reqId);
+
+// ---------------------------------------------------------------- set aside
+// Once an order is accepted, what it takes from the farm stand comes off the
+// stand count right away and waits on the item as a hold:
+//   item.held = [{ key, qty }]   key = orderKey(order)
+// so the stand only shows what's still there to sell to walk-ups. Holds are
+// kept in step with the order list (syncHolds): picked up drops the hold (the
+// stock already left), declined, cancelled or removed puts it back on the
+// stand. Order planning (src/orderSupply.js) adds held stock back for open
+// orders, since those orders still count as demand there.
+// Orders picked up further out are set aside this many days before pickup.
+export const HOLD_DAYS = 3;
+// One order's key; a standing order's pickups are each their own.
+export const orderKey = (r) => (r && r.repeat_weeks && r.pickup_date ? `${r.id}@${r.pickup_date}` : r && r.id);
+const holdsOf = (item) => (Array.isArray(item && item.held) ? item.held : []).filter((h) => h && h.key && num(h.qty) > 0);
+export const heldQty = (item) => round2(holdsOf(item).reduce((n, h) => n + num(h.qty), 0));
+export const heldFor = (item, key) => round2(holdsOf(item).filter((h) => h.key === key).reduce((n, h) => n + num(h.qty), 0));
+
+// What each accepted order should have set aside: Map(key → Map(itemId → qty)).
+export function wantedHolds(orders, menu, data, today = isoToday()) {
+  const byId = new Map(ownerMenu(menu).map((m) => [m.id, m]));
+  const tracked = new Set(standItems(data).filter((i) => i.trackStock).map((i) => i.id));
+  const out = new Map();
+  (Array.isArray(orders) ? orders : []).forEach((r) => {
+    if (!r || (r.kind && r.kind !== "order") || !(r.status === "accepted" || r.status === "ready")) return;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(String(r.pickup_date || "")) && daysBetween(today, r.pickup_date) > HOLD_DAYS) return;
+    const want = new Map();
+    (Array.isArray(r.items) ? r.items : []).forEach((i) => {
+      const m = i && byId.get(String(i.id));
+      if (!m || !m.standItemId || !tracked.has(m.standItemId)) return;
+      const q = Math.floor(num(i.qty));
+      if (q > 0) want.set(m.standItemId, (want.get(m.standItemId) || 0) + q);
+    });
+    if (want.size) out.set(orderKey(r), want);
+  });
+  return out;
+}
+
+// Ends a hold. `used` is how much of it the customer took; the rest goes
+// back on the stand. Returns what was held.
+export function releaseHold(item, key, used = Infinity) {
+  const held = heldFor(item, key);
+  if (!held) return 0;
+  item.held = holdsOf(item).filter((h) => h.key !== key);
+  if (!item.held.length) delete item.held;
+  const u = used === Infinity ? held : Math.max(0, Number(used) || 0);
+  const back = round2(held - Math.min(held, u));
+  if (back > 0 && item.trackStock) item.stock = round2((Number(item.stock) || 0) + back);
+  return held;
+}
+
+// Brings the stand in step with the order list, in place. Only call it with
+// a list that loaded without errors: an order missing from it counts as
+// removed, and its eggs go back on the stand. Returns what it set aside and
+// put back: { took: [{ name, qty, unit, who }], returned: [...] }.
+export function syncHolds(d, orders, today = isoToday()) {
+  const h = ((d && d.hobbies) || []).find((x) => x && x.id === "farmstand");
+  const did = { took: [], returned: [] };
+  if (!h || !Array.isArray(h.items)) return did;
+  const list = (Array.isArray(orders) ? orders : []).filter((r) => r && (!r.kind || r.kind === "order"));
+  const byId = new Map(list.map((r) => [String(r.id), r]));
+  const want = wantedHolds(list, (d.orderPage || {}).menu, d, today);
+  const who = (key) => String((byId.get(String(key).split("@")[0]) || {}).customer_name || "").trim();
+  h.items.forEach((it) => {
+    if (!it || !it.id) return;
+    // Holds no longer wanted: picked up keeps the stock gone, anything else
+    // (declined, cancelled, removed, unlinked) puts it back.
+    holdsOf(it).forEach((x) => {
+      const w = want.get(x.key);
+      const wq = w ? w.get(it.id) || 0 : 0;
+      if (wq > 0) {
+        if (num(x.qty) > wq) { const back = round2(num(x.qty) - wq); x.qty = wq; if (it.trackStock) it.stock = round2((Number(it.stock) || 0) + back); }
+        return;
+      }
+      const r = byId.get(String(x.key).split("@")[0]);
+      const pickedUp = r && (r.status === "done" || (r.repeat_weeks && orderKey(r) !== x.key));
+      const qty = releaseHold(it, x.key, pickedUp ? Infinity : 0);
+      if (!pickedUp && it.trackStock) did.returned.push({ name: it.name, qty, unit: it.unit, who: who(x.key) });
+    });
+    // Orders that need some (or more) set aside: whatever the stand has.
+    if (!it.trackStock || it.archived) return;
+    want.forEach((w, key) => {
+      const need = round2((w.get(it.id) || 0) - heldFor(it, key));
+      const take = Math.min(need, Math.max(0, Number(it.stock) || 0));
+      if (!(take > 0)) return;
+      it.stock = round2((Number(it.stock) || 0) - take);
+      const cur = holdsOf(it);
+      const x = cur.find((y) => y.key === key);
+      if (x) x.qty = round2(num(x.qty) + take); else cur.push({ key, qty: take });
+      it.held = cur;
+      did.took.push({ name: it.name, qty: take, unit: it.unit, who: who(key) });
+    });
+  });
+  return did;
+}

@@ -14,16 +14,16 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
-import { ChevronLeft, Link2, QrCode, Settings2, Mail, Phone, Check, X as XIcon, ShoppingBag, UserPlus, Plus, Trash2, ChevronDown, Share2, Copy, Lock, Receipt, MessageSquare } from "lucide-react";
+import { ChevronLeft, Link2, QrCode, Settings2, Mail, Phone, Check, X as XIcon, ShoppingBag, UserPlus, Plus, Trash2, ChevronDown, Share2, Copy, Lock, Receipt, MessageSquare, CreditCard } from "lucide-react";
 import { nl, font, type } from "./newlook/theme.js";
 import { Card, CardHeader, Row, Button, Badge, Sheet, Chip } from "./newlook/ui.jsx";
 import { supabase, isSupabaseConfigured } from "./supabase.js";
 import { getActiveHomesteadId } from "./sync.js";
 import { apiUrl } from "./apiBase.js";
 import { shareImageBlob, shareUrl } from "./shareCard.js";
-import { cleanDelivery, repeatLabel, smsGroupHref, GROUP_TEXT_MAX, cleanPageSettings, ORDER_LIMITS, itemLine, moneyText, orderTotal, orderPrettyDate, PAY_METHODS, cleanHandle, cleanPay, payLabel, payLink, payInstructions, WEEKDAYS, cleanDays, smsHref, orderText } from "./orderShared.js";
+import { cleanDelivery, repeatLabel, smsGroupHref, GROUP_TEXT_MAX, cleanPageSettings, ORDER_LIMITS, itemLine, moneyText, orderTotal, orderPrettyDate, PAY_METHODS, cleanHandle, cleanPay, payLabel, payLink, payInstructions, WEEKDAYS, cleanDays, smsHref, orderText, cardCharge, cardNet, stripeFeeCents, cents } from "./orderShared.js";
 import CustomersPanel from "./Customers.jsx";
-import { ownerMenu, creditChoices, guessCredit, standItems, orderLines, lineTotals, salesFromLines, takeStock, stockOnStand, stockInBack, orderInSales, isoToday } from "./orderSales.js";
+import { ownerMenu, creditChoices, guessCredit, standItems, orderLines, lineTotals, salesFromLines, takeStock, stockOnStand, stockInBack, orderInSales, isoToday, defaultStockSource, orderKey, heldFor, releaseHold, syncHolds } from "./orderSales.js";
 import { cleanSupply, sourceKey, guessPer, baseLabel, harvestUnitOf, measureSource, measureSnaps, sameSnaps, planAll, addDays, LIVE_FROM, BIRTH_DEFAULTS, repeatDates } from "./orderSupply.js";
 import { hobbyAllEntries } from "./allEntries.js";
 import { homeSnaps, homeFromHobbies, standItemFor, putOut } from "./homeInventory.js";
@@ -47,21 +47,23 @@ const ago = (iso) => {
   return d === 1 ? "yesterday" : `${d} days ago`;
 };
 
-export async function callOrders(action, payload = {}) {
+export async function callOrders(action, payload = {}, path = "/api/orders") {
   if (!isSupabaseConfigured || !supabase) throw new Error("Sign in to take orders.");
   const { data: { session } = {} } = await supabase.auth.getSession();
   if (!session) throw new Error("Sign in (free) to take orders.");
   const homesteadId = getActiveHomesteadId();
   if (!homesteadId) throw new Error("Your homestead hasn't synced yet. Try again in a moment.");
-  const r = await fetch(apiUrl("/api/orders"), {
+  const r = await fetch(apiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${session.access_token}` },
     body: JSON.stringify({ action, homesteadId, ...payload }),
   });
   const body = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(body.error || "Something went wrong. Try again.");
+  if (!r.ok) { const e = new Error(body.error || "Something went wrong. Try again."); e.notOwner = body.notOwner === true; throw e; }
   return body;
 }
+// Card payments online (api/card-pay.js): "status" or "connect".
+const callCardPay = (action) => callOrders(action, {}, "/api/card-pay");
 
 // New-request count for the badge on More and the Home notice. Checks on
 // open, when the app comes back to the front, and every 5 minutes.
@@ -163,7 +165,7 @@ function PrivateBox({ m, setItem, credits, stand, data }) {
       <SupplyBox m={m} setItem={setItem} stand={stand} data={data} />
       <div style={{ fontSize: 13, color: nl.soft, lineHeight: 1.4 }}>
         {price > 0 && cost != null ? `You make about ${moneyText(price - cost)} on each one. ` : ""}
-        {m.standItemId ? "Picked-up orders take it off your farm stand stock." : ""}
+        {m.standItemId ? "Accepted orders come off your farm stand stock right away and are set aside until pickup." : ""}
       </div>
     </div>
   );
@@ -364,6 +366,113 @@ function openOutside(url) {
   window.open(url, "_blank", "noopener");
 }
 
+const isNative = () => { const cap = typeof window !== "undefined" ? window.Capacitor : null; return !!(cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform()); };
+
+// "Card payments online (optional)": customers pay by card on Stripe's
+// checkout, into the farm's OWN Stripe account (api/card-pay.js). Stripe
+// asks for the farm's ID and bank on its own pages; the app only sends the
+// owner there and shows whether it's ready. pay.online / pay.feesOn are
+// saved with the rest of the page settings.
+function CardPaySection({ pay, setPay }) {
+  const [st, setSt] = useState({ loading: true });
+  const [busy, setBusy] = useState(false);
+  const last = useRef(0);
+  const check = useCallback(async (force) => {
+    if (!force && Date.now() - last.current < 3000) return;
+    last.current = Date.now();
+    try { const r = await callCardPay("status"); setSt({ connected: !!r.connected, ready: !!r.ready, needsInfo: !!r.needsInfo }); }
+    catch (e) { setSt({ error: e.message, notOwner: e.notOwner }); }
+  }, []);
+  useEffect(() => {
+    check(true);
+    // Back from Stripe's pages (another tab, or the in-app browser): look again.
+    const again = () => { if (document.visibilityState === "visible") check(); };
+    document.addEventListener("visibilitychange", again);
+    window.addEventListener("focus", again);
+    let sub = null, gone = false;
+    if (isNative()) {
+      import("@capacitor/browser").then(({ Browser }) => Browser.addListener("browserFinished", () => check(true))).then((h) => { if (gone) h.remove(); else sub = h; }).catch(() => {});
+    }
+    return () => { gone = true; document.removeEventListener("visibilitychange", again); window.removeEventListener("focus", again); if (sub) sub.remove(); };
+  }, [check]);
+
+  const connect = async () => {
+    // On the web, open the tab now (a tab opened after waiting is blocked).
+    const w = isNative() ? null : window.open("", "_blank");
+    setBusy(true);
+    try {
+      const r = await callCardPay("connect");
+      if (!r.url) throw new Error("Stripe didn't answer. Try again in a minute.");
+      if (w) { w.opener = null; w.location.href = r.url; } else if (isNative()) openOutside(r.url); else window.location.href = r.url;
+    } catch (e) {
+      if (w) w.close();
+      setSt((x) => ({ ...x, error: e.message, notOwner: e.notOwner }));
+    } finally { setBusy(false); }
+  };
+
+  const ex = cardCharge(10, pay.feesOn === true);
+  const exLine = pay.feesOn
+    ? `A $10.00 order: your customer pays ${cents(ex.charge)}, and you get about ${cents(cardNet(ex))}.`
+    : `A $10.00 order: your customer pays $10.00, and you get about ${cents(cardNet(ex))} (about ${cents(stripeFeeCents(ex.charge))} to Stripe, ${cents(ex.appFee)} to Henalytics).`;
+  const bullet = { margin: "4px 0 0", paddingLeft: 18, fontSize: 13, color: nl.soft, lineHeight: 1.45 };
+  return (
+    <section aria-labelledby="card-pay-title" style={{ marginTop: 18, background: nl.card, border: `1.5px solid ${nl.field}`, borderRadius: 16, padding: 14 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span style={{ width: 36, height: 36, borderRadius: 10, background: nl.chip, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><CreditCard size={20} strokeWidth={1.8} aria-hidden="true" /></span>
+        <span id="card-pay-title" style={{ flex: 1, fontSize: 16, fontWeight: 700 }}>Card payments online</span>
+        {st.ready ? <Badge tone="good">Ready</Badge> : <Badge>Optional</Badge>}
+      </div>
+      <p style={{ margin: "10px 0 0", fontSize: 14, lineHeight: 1.45 }}>Let customers pay by card on Stripe's secure checkout. The money goes straight to your own Stripe account.</p>
+      <ul style={bullet}>
+        <li>Stripe asks for your ID and bank details on its own pages. You never enter them in Henalytics.</li>
+        <li>Stripe's card fee (about 2.9% + 30¢) goes to Stripe.</li>
+        <li>1.5% goes to Henalytics, to help keep the app running and growing.</li>
+        <li>Completely optional. Customers can still pay you by Venmo, Cash App, PayPal, Zelle, cash, or any other way you take. Turn it on only if you'd like to take cards and help the app run and grow.</li>
+      </ul>
+
+      <div style={{ marginTop: 12 }} aria-live="polite">
+        {st.loading && <div style={{ fontSize: 14, color: nl.soft }}>Checking with Stripe…</div>}
+        {st.error && st.notOwner && <div style={{ fontSize: 14, color: nl.soft }}>Only the homestead owner can set up card payments.</div>}
+        {st.error && !st.notOwner && (
+          <div>
+            <div role="alert" style={{ fontSize: 14, color: nl.alertInk }}>{st.error}</div>
+            <Button small kind="quiet" style={{ marginTop: 8 }} onClick={() => { setSt({ loading: true }); check(true); }}>Try again</Button>
+          </div>
+        )}
+        {!st.loading && !st.error && !st.connected && (
+          <>
+            <Button icon={<CreditCard size={20} aria-hidden="true" />} onClick={connect} disabled={busy}>{busy ? "Opening Stripe…" : "Set up with Stripe"}</Button>
+            <p style={{ margin: "8px 2px 0", fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>Free to set up. Takes about 10 minutes on Stripe's site, then come back here.</p>
+          </>
+        )}
+        {!st.loading && !st.error && st.connected && !st.ready && (
+          <>
+            <p style={{ margin: "0 0 8px", fontSize: 14 }}>Stripe needs a bit more info before you can take cards.</p>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+              <Button onClick={connect} disabled={busy}>{busy ? "Opening Stripe…" : "Finish setting up with Stripe"}</Button>
+              <Button small kind="link" onClick={() => check(true)}>Check again</Button>
+            </div>
+          </>
+        )}
+        {!st.loading && !st.error && st.ready && (
+          <div style={{ borderTop: `1px solid ${nl.rule}` }}>
+            <Toggle on={pay.online === true} onChange={(v) => setPay((p) => ({ ...p, online: v }))} label="Offer card payments" sub={pay.online ? 'Customers see "Card (pay online)" on your order page' : "Your Stripe account is ready. Turn on to offer it."} />
+            {pay.online && (
+              <div style={{ borderTop: `1px solid ${nl.rule}` }}>
+                <Toggle on={pay.feesOn === true} onChange={(v) => setPay((p) => ({ ...p, feesOn: v }))} label="Add the fees to the customer's total" sub={pay.feesOn ? "Customers see it as a card fee before they pay" : "You cover the fees, like at a card reader"} />
+                <p style={{ margin: "0 4px 6px", fontSize: 13, lineHeight: 1.45 }}>{exLine}</p>
+                {pay.feesOn && <p style={{ margin: "0 4px 8px", fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>Some states limit card fees added to a customer's total. Check your state's rules.</p>}
+              </div>
+            )}
+            {st.needsInfo && <p style={{ margin: "6px 4px 0", fontSize: 13, color: nl.alertInk }}>Stripe is asking for a bit more info. <Button small kind="link" onClick={connect} disabled={busy}>Update it with Stripe</Button></p>}
+            <p style={{ margin: "6px 4px 0", fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>Card orders are marked paid on their own. Payouts, refunds and disputes are between you and Stripe, in your <a href="https://dashboard.stripe.com" onClick={(e) => { e.preventDefault(); openOutside("https://dashboard.stripe.com"); }} style={{ color: nl.good }}>Stripe dashboard</a>.</p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 const HANDLE_HINT = { venmo: "@username", cashapp: "$cashtag", paypal: "paypal.me name", zelle: "Phone or email for Zelle" };
 function PaySettings({ pay, setPay, payWhen, setPayWhen }) {
   const any = PAY_METHODS.some((m) => (m.handle ? String(pay[m.id] || "").trim() : pay[m.id] === true));
@@ -372,7 +481,7 @@ function PaySettings({ pay, setPay, payWhen, setPayWhen }) {
       <div style={{ ...labelStyle, marginTop: 18 }}>How customers can pay</div>
       <p style={{ margin: "0 4px 8px", fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>Customers pick one when they order, and see your username and a pay button. The money goes straight to you. Henalytics never touches it and can't see when someone pays, so mark orders paid here.</p>
       <div style={{ background: nl.card, border: `1px solid ${nl.line}`, borderRadius: 16, padding: "2px 10px" }}>
-        {PAY_METHODS.map((m, i) => {
+        {PAY_METHODS.filter((m) => m.id !== "online").map((m, i) => {
           const border = i ? { borderTop: `1px solid ${nl.rule}` } : null;
           if (!m.handle) return <div key={m.id} style={border}><Toggle on={pay[m.id] === true} onChange={(v) => setPay((p) => ({ ...p, [m.id]: v }))} label={m.label} /></div>;
           const raw = String(pay[m.id] || "");
@@ -390,6 +499,7 @@ function PaySettings({ pay, setPay, payWhen, setPayWhen }) {
         })}
       </div>
       <p style={{ margin: "8px 4px 0", fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>Double-check each one, and use "Check my link" to make sure it opens your account. Henalytics isn't responsible for payments sent to a wrong or mistyped username, and doesn't process, hold or refund any payments.</p>
+      <CardPaySection pay={pay} setPay={setPay} />
       {any && (
         <>
           <label style={labelStyle} htmlFor="op-paywhen">When should they pay?</label>
@@ -576,7 +686,7 @@ function PageSettingsSheet({ open, onClose, data, update }) {
 }
 
 // ---------------------------------------------------------------- QR sign
-async function drawSign(url, farm) {
+async function drawSign(url, farm, cardOn) {
   const W = 1200, H = 1600;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
@@ -597,11 +707,11 @@ async function drawSign(url, farm) {
   g.fillText("Point your phone camera here", W / 2, 1290);
   g.fillStyle = "#5C4530"; g.font = "30px -apple-system, Segoe UI, Roboto, sans-serif";
   g.fillText(url.replace(/^https:\/\//, ""), W / 2, 1360);
-  g.fillText("No payment online. Just a request we'll reply to.", W / 2, 1420);
+  g.fillText(cardOn ? "Send a request and we'll reply. Pay your way." : "No payment online. Just a request we'll reply to.", W / 2, 1420);
   return new Promise((ok) => c.toBlob((b) => ok(b), "image/png"));
 }
 
-function QrSheet({ open, onClose, url, farm }) {
+function QrSheet({ open, onClose, url, farm, cardOn }) {
   const [src, setSrc] = useState("");
   const [msg, setMsg] = useState("");
   const blobRef = useRef(null);
@@ -609,9 +719,9 @@ function QrSheet({ open, onClose, url, farm }) {
     if (!open || !url) return undefined;
     let off = false;
     setMsg("");
-    drawSign(url, farm).then((b) => { if (off || !b) return; blobRef.current = b; setSrc(URL.createObjectURL(b)); }).catch(() => setMsg("Couldn't make the sign. Try again."));
+    drawSign(url, farm, cardOn).then((b) => { if (off || !b) return; blobRef.current = b; setSrc(URL.createObjectURL(b)); }).catch(() => setMsg("Couldn't make the sign. Try again."));
     return () => { off = true; };
-  }, [open, url, farm]);
+  }, [open, url, farm, cardOn]);
   useEffect(() => () => { if (src) URL.revokeObjectURL(src); }, [src]);
   return (
     <Sheet open={open} onClose={onClose} label="QR code sign" showClose maxHeight="92vh">
@@ -647,7 +757,8 @@ function UpdateSheet({ req, step, data, onClose, onDone }) {
   const op = cleanPageSettings((data && data.orderPage) || {});
   const farm = String((((data && data.stockEmailSettings) || {}).fromName) || (data && data.homesteadName) || "").trim();
   const total = orderTotal(req.items);
-  const pi = req.pay_method && !req.paid && s.status !== "declined" ? payInstructions({ method: req.pay_method, op, amount: total, farm, delivery: req.fulfil === "delivery" }) : null;
+  const payUrl = op.on && op.token && req.status_token ? `${ORDER_SITE}${op.token}?s=${req.status_token}&pay=card` : "";
+  const pi = req.pay_method && !req.paid && s.status !== "declined" ? payInstructions({ method: req.pay_method, op, amount: total, farm, delivery: req.fulfil === "delivery", payUrl }) : null;
   const sms = canText ? smsHref(req.phone, orderText({ status: s.status, name: req.customer_name, farm, items: req.items, message: message.trim(), pickupText: op.pickup, delivery: req.fulfil === "delivery", payLine: pi ? `${pi.line}${pi.link ? ` ${pi.link}` : ""}` : "" })) : "";
   if (textReady) {
     return (
@@ -695,7 +806,7 @@ function UpdateSheet({ req, step, data, onClose, onDone }) {
 }
 
 // The Sales link for an order: a standing order's pickups are each their own.
-export const saleKey = (r) => (r && r.repeat_weeks && r.pickup_date ? `${r.id}@${r.pickup_date}` : r && r.id);
+export const saleKey = orderKey;
 
 // ---------------------------------------------------------------- picked up → Sales
 // Marks the order picked up and, if the owner wants, adds each item to Sales
@@ -709,11 +820,22 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
   const already = orderInSales(data, key);
   // Soap, jars or eggs another hobby keeps for a stand item (At home).
   const homeFor = (standItemId) => (standItemId ? homeFromHobbies(data, isoToday()).filter((e) => { const it = standItemFor(data, e); return it && it.id === standItemId; }) : []);
+  // Set aside when the order was accepted: already off the stand. Shared
+  // out over the order's lines for the same stand item.
+  const heldLeft = new Map();
   const [lines, setLines] = useState(() => orderLines(req, (data.orderPage || {}).menu, data).map((l) => {
+    const it = l.standItemId ? standItems(data).find((x) => x.id === l.standItemId) : null;
+    const q0 = Number(l.qty) || 0;
+    if (it && !heldLeft.has(it.id)) heldLeft.set(it.id, heldFor(it, key));
+    const held = it ? Math.min(q0, heldLeft.get(it.id) || 0) : 0;
+    if (held > 0) {
+      heldLeft.set(it.id, heldLeft.get(it.id) - held);
+      l = { ...l, held, from: q0 > held ? defaultStockSource(it, q0 - held) : "none" };
+      if (q0 <= held) return l;
+    }
     // Not enough on the stand or in back stock, but there's some at home in
     // another hobby: take it from there (so it comes off that count too).
-    const it = l.standItemId ? standItems(data).find((x) => x.id === l.standItemId) : null;
-    const q = Number(l.qty) || 0;
+    const q = q0 - held;
     const home = homeFor(l.standItemId).find((e) => !e.readyOn && e.qty >= q);
     if (it && home && (stockOnStand(it) == null || stockOnStand(it) < q) && stockInBack(it) < q) return { ...l, from: `home:${home.key}` };
     return l;
@@ -731,6 +853,8 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
   const stand = standItems(data);
   const credits = creditChoices(data);
   const setLine = (key, patch) => setLines((ls) => ls.map((l) => (l.key === key ? { ...l, ...patch } : l)));
+  // What still has to come out of stock after what was set aside.
+  const restOf = (l) => Math.max(0, (Number(l.qty) || 0) - (l.held || 0));
   const t = lineTotals(lines);
   const go = async () => {
     if (busy) return;
@@ -769,16 +893,29 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
           if (!l.standItemId || l.from === "none") return;
           const it = h && Array.isArray(h.items) ? h.items.find((x) => x && x.id === l.standItemId) : null;
           if (!it) return;
+          const rest = restOf(l);
+          if (!rest) return;
           if (String(l.from).startsWith("home:")) {
             // Move it out from the hobby to the stand, then sell it from there.
             const e = homeFromHobbies(d, isoToday()).find((x) => x.key === l.from.slice(5));
-            if (e) putOut(d, e, Number(l.qty) || 0, isoToday());
-            takeStock(it, Number(l.qty) || 0, "stand");
-          } else takeStock(it, Number(l.qty) || 0, l.from);
+            if (e) putOut(d, e, rest, isoToday());
+            takeStock(it, rest, "stand");
+          } else takeStock(it, rest, l.from);
         });
         return d;
       });
     }
+    // What was set aside for it: picked up, so the hold ends. If they took
+    // fewer than were set aside, the extra goes back on the stand.
+    if (!addOnly || lines.some((l) => l.held)) update((d) => {
+      const h = (d.hobbies || []).find((x) => x && x.id === "farmstand");
+      (h && Array.isArray(h.items) ? h.items : []).forEach((it) => {
+        if (!heldFor(it, key)) return;
+        const used = toSales ? lines.filter((l) => l.standItemId === it.id).reduce((n, l) => n + Math.min(Number(l.qty) || 0, l.held || 0), 0) : Infinity;
+        releaseHold(it, key, used);
+      });
+      return d;
+    });
     const head = addOnly ? "Added to Sales." : req.nextDate ? `Picked up. Next one ${orderPrettyDate(req.nextDate)}.` : "Marked picked up.";
     const nextTxt = req.nextDate ? ` Next one ${orderPrettyDate(req.nextDate)}.` : "";
     onDone(added != null ? `${addOnly ? "Added" : "Picked up."} ${moneyText(added)} ${addOnly ? "to Sales." : "added to Sales."}${nextTxt}` : head);
@@ -795,7 +932,7 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
             <div style={{ background: nl.card, border: `1px solid ${nl.line}`, borderRadius: 16, padding: "2px 10px" }}>
               <Toggle on={toSales} onChange={setToSales} label="Add it to Sales" sub={toSales ? "Check the amounts below" : "Just mark it picked up"} />
               {!known && <div style={{ borderTop: `1px solid ${nl.rule}` }}><Toggle on={saveCust} onChange={setSaveCust} label={`Save ${req.customer_name} to your customers`} sub={req.text_ok ? "With their email, phone and OK to text" : "With their email"} /></div>}
-              {askPaid && <div style={{ borderTop: `1px solid ${nl.rule}` }}><Toggle on={paidNow} onChange={setPaidNow} label={`They paid with ${payLabel(req.pay_method)}`} sub={paidNow ? "Marks the order paid" : "Leave it as not paid yet"} /></div>}
+              {askPaid && <div style={{ borderTop: `1px solid ${nl.rule}` }}><Toggle on={paidNow} onChange={setPaidNow} label={req.pay_method === "online" ? "They paid" : `They paid with ${payLabel(req.pay_method)}`} sub={paidNow ? "Marks the order paid" : "Leave it as not paid yet"} /></div>}
             </div>
           )}
           {toSales && (
@@ -827,12 +964,17 @@ function PickedUpSheet({ req: req0, data, update, addOnly, onClose, onDone }) {
                         <label><span style={miniLabel}>Eggs in each {l.unit || "one"}</span>
                           <input aria-label={`Eggs in each ${l.unit || "one"}`} type="number" inputMode="numeric" min={1} style={inputStyle} value={l.eggsPer} onChange={(e) => setLine(l.key, { eggsPer: e.target.value })} /></label>
                       )}
-                      {it && (
-                        <label><span style={miniLabel}>Farm stand stock for {it.name}</span>
+                      {it && l.held > 0 && (
+                        <div style={{ fontSize: 13, color: nl.soft, lineHeight: 1.45 }}>
+                          {l.held} already set aside for this order and off the stand.{(Number(l.qty) || 0) < l.held ? ` The other ${l.held - (Number(l.qty) || 0)} go back on the stand.` : ""}
+                        </div>
+                      )}
+                      {it && restOf(l) > 0 && (
+                        <label><span style={miniLabel}>Farm stand stock for {it.name}{l.held > 0 ? " (the rest)" : ""}</span>
                           <select aria-label={`Farm stand stock for ${it.name}`} style={inputStyle} value={l.from} onChange={(e) => setLine(l.key, { from: e.target.value })}>
-                            {stockOnStand(it) != null && <option value="stand">Take {Number(l.qty) || 0} off the stand ({stockOnStand(it)} there)</option>}
-                            {stockInBack(it) > 0 && <option value="back">Take {Number(l.qty) || 0} from back stock ({stockInBack(it)} there)</option>}
-                            {homeFor(it.id).map((e) => <option key={e.key} value={`home:${e.key}`}>Take {Number(l.qty) || 0} from {e.note} ({e.qty} {e.unit} there)</option>)}
+                            {stockOnStand(it) != null && <option value="stand">Take {restOf(l)} off the stand ({stockOnStand(it)} there)</option>}
+                            {stockInBack(it) > 0 && <option value="back">Take {restOf(l)} from back stock ({stockInBack(it)} there)</option>}
+                            {homeFor(it.id).map((e) => <option key={e.key} value={`home:${e.key}`}>Take {restOf(l)} from {e.note} ({e.qty} {e.unit} there)</option>)}
                             <option value="none">Don't change stock</option>
                           </select></label>
                       )}
@@ -1087,7 +1229,7 @@ function OrderCard({ req, onStep, onPickedUp, onRemove, inSales, onPaid, custome
           <span>Paying with {payLabel(req.pay_method)}</span>
           {req.paid
             ? <Badge tone="good">Paid</Badge>
-            : <span style={{ color: nl.soft }}>· not marked paid</span>}
+            : <span style={{ color: nl.soft }}>{req.pay_method === "online" ? "· not paid yet (it's marked paid on its own when they pay)" : "· not marked paid"}</span>}
           <Button small kind="link" onClick={() => onPaid(req, !req.paid)}>{req.paid ? "Undo paid" : "Mark paid"}</Button>
         </div>
       )}
@@ -1118,12 +1260,47 @@ export default function OrdersScreen({ data, update, user, onBack, onSignIn, onC
   const [showPast, setShowPast] = useState(false);
   const signedIn = !!user;
 
+  // Accepted orders take their farm stand items off the stand right away
+  // (set aside until pickup); declined or cancelled ones put them back.
+  // Only after a list that loaded fine: a missing order counts as removed.
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const syncStand = useCallback((list) => {
+    const before = dataRef.current;
+    const h0 = ((before && before.hobbies) || []).find((x) => x && x.id === "farmstand");
+    if (!h0 || !Array.isArray(h0.items)) return;
+    const trial = JSON.parse(JSON.stringify(before));
+    const did = syncHolds(trial, list);
+    const h1 = (trial.hobbies || []).find((x) => x && x.id === "farmstand");
+    if (JSON.stringify(h1.items) === JSON.stringify(h0.items)) return;
+    update((d) => { syncHolds(d, list); return d; });
+    const say = (x) => `${fmtNum(x.qty)}${x.unit && x.unit !== "each" ? ` ${x.unit}` : ""} ${x.name}${x.who ? ` (${x.who})` : ""}`;
+    const msg = [
+      did.took.length ? `Set aside for accepted orders, off the stand: ${did.took.map(say).join(", ")}.` : "",
+      did.returned.length ? `Back on the stand: ${did.returned.map(say).join(", ")}.` : "",
+    ].filter(Boolean).join(" ");
+    if (msg) setToast((t) => (t ? `${t} ${msg}` : msg));
+  }, [update]);
   const load = useCallback(() => {
     if (!signedIn || !op.on) return;
     setErr("");
-    callOrders("list").then((r) => { setReqs(Array.isArray(r.requests) ? r.requests : []); if (onCountChange) onCountChange(); }).catch((e) => { setErr(e.message); setReqs((x) => x || []); });
-  }, [signedIn, op.on, onCountChange]);
+    callOrders("list").then((r) => {
+      const list = Array.isArray(r.requests) ? r.requests : [];
+      setReqs(list);
+      if (Array.isArray(r.requests)) syncStand(list);
+      if (onCountChange) onCountChange();
+    }).catch((e) => { setErr(e.message); setReqs((x) => x || []); });
+  }, [signedIn, op.on, onCountChange, syncStand]);
   useEffect(() => { load(); }, [load]);
+  // Back from setting up card payments with Stripe (?card=done|retry): open
+  // the page settings, where the card section checks with Stripe again.
+  useEffect(() => {
+    const u = new URL(window.location.href);
+    if (!u.searchParams.has("card")) return;
+    u.searchParams.delete("card");
+    window.history.replaceState({}, "", u.toString());
+    if (signedIn) setSettings(true);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!toast) return undefined; const t = setTimeout(() => setToast(""), 4000); return () => clearTimeout(t); }, [toast]);
 
   const turnOn = () => {
@@ -1329,7 +1506,7 @@ export default function OrdersScreen({ data, update, user, onBack, onSignIn, onC
       )}
 
       <PageSettingsSheet open={settings} onClose={() => setSettings(false)} data={data} update={update} />
-      <QrSheet open={qr} onClose={() => setQr(false)} url={url} farm={farm} />
+      <QrSheet open={qr} onClose={() => setQr(false)} url={url} farm={farm} cardOn={op.pay.online} />
       {pickup && <PickedUpSheet key={pickup.req.id} req={pickup.req} addOnly={pickup.addOnly} data={data} update={update} onClose={() => setPickup(null)} onDone={(m) => { setPickup(null); setToast(m); load(); }} />}
       {step && <UpdateSheet req={step.req} step={step.s} data={data} onClose={() => setStep(null)} onDone={(m) => { setStep(null); setToast(m); load(); }} />}
     </div>

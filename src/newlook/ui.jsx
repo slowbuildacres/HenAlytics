@@ -40,12 +40,13 @@ export function CardHeader({ title, right, style }) {
 }
 
 // A row inside a card: icon well · title/subtitle · trailing thing.
-export function Row({ icon, iconBg, title, sub, trailing, onClick, tint, first, chevron }) {
+export function Row({ icon, iconBg, title, sub, trailing, onClick, tint, first, chevron, ariaLabel }) {
   const Tag = onClick ? "button" : "div";
   return (
     <Tag
       type={onClick ? "button" : undefined}
       onClick={onClick}
+      aria-label={ariaLabel}
       style={{
         display: "flex", alignItems: "center", gap: 12, width: "100%", boxSizing: "border-box",
         padding: "12px 14px", minHeight: 56, textAlign: "left",

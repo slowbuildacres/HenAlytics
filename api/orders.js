@@ -36,6 +36,7 @@
 
 import { getCorsOrigin } from './_cors.js';
 import { ORDER_STATUSES, JOIN_STATUSES, ORDER_LIMITS, EMAIL_RE, buildCustomerEmail, buildBackEmail, cleanPageSettings, fromLine } from '../src/orderShared.js';
+import { readyCardAccount } from './_lib/cardPay.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DAILY_EMAILS = 200;
@@ -86,6 +87,8 @@ async function farmInfo(hid, user) {
   const farm = String(settings.fromName || h.farm || '').replace(/[<>"\r\n]/g, '').trim().slice(0, 60) || 'Our farm stand';
   const replyTo = EMAIL_RE.test(String(settings.replyTo || '')) ? String(settings.replyTo) : user.email;
   const op = cleanPageSettings(h.op || {});
+  // Card payments online only show in emails when the farm can take them.
+  if (op.pay.online && !(await readyCardAccount(hid))) op.pay.online = false;
   const base = process.env.APP_BASE_URL || SITE;
   return { farm, replyTo, op, orderUrl: op.on && op.token && !op.paused ? `${base}/o/${op.token}` : '', statusUrl: (st) => (op.on && op.token && st ? `${base}/o/${op.token}?s=${st}` : '') };
 }

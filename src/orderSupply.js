@@ -438,7 +438,12 @@ export function buildSources(menu, ctx) {
       // Eggs at home keep coming as the hens lay (the app sends the pace).
       const perDay = home && ISO.test(String(home.asOf)) && daysBetween(home.asOf, today) <= SNAP_STALE_DAYS ? pos(home.perDay) : 0;
       if (!it.trackStock && !readyNow && !batches.length) return; // not counted: no limit
-      out.set(key, { key, mode: "stock", now: (it.trackStock ? Math.max(0, num(it.stock)) : 0) + readyNow, perDay, batches });
+      // Set aside for accepted orders (src/orderSales.js): off the stand
+      // count, but those orders still count as demand here, so add it back.
+      const held = (Array.isArray(found.held) ? found.held : [])
+        .filter((x) => x && pos(x.qty) > 0 && (!ctx.openKeys || ctx.openKeys.has(String(x.key))))
+        .reduce((n, x) => n + pos(x.qty), 0);
+      out.set(key, { key, mode: "stock", now: (it.trackStock ? Math.max(0, num(it.stock)) + held : 0) + readyNow, perDay, batches });
       return;
     }
     if (key.startsWith("make:")) {
@@ -598,7 +603,12 @@ export function planSource(src, demand) {
 
 // Everything at once: plans per source, plus each order's ready day.
 export function planAll(menu, orders, ctx) {
-  const sources = buildSources(menu, ctx);
+  // Keys of open orders (a standing order's current pickup), for stock set
+  // aside on the stand (see buildSources).
+  const openKeys = new Set((Array.isArray(orders) ? orders : [])
+    .filter((o) => o && (!o.status || OPEN.has(o.status)) && (!o.kind || o.kind === "order"))
+    .map((o) => (o.repeat_weeks && o.pickup_date ? `${o.id}@${o.pickup_date}` : String(o.id))));
+  const sources = buildSources(menu, { ...ctx, openKeys });
   const demand = demandBySource(menu, orders, ctx.today);
   const plans = new Map();
   sources.forEach((src, key) => plans.set(key, planSource(src, demand.get(key))));

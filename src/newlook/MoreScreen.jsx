@@ -9,7 +9,7 @@
 import React, { useEffect, useState } from "react";
 import {
   DollarSign, Sparkles, BookOpen, Trophy, Heart, Home as HomeIcon, MapPin, Settings,
-  Cloud, CloudOff, Image as ImageIcon, Palette, GraduationCap, FileUp, ShoppingBag,
+  Cloud, CloudOff, Image as ImageIcon, Palette, GraduationCap, FileUp, ShoppingBag, ShoppingCart,
 } from "lucide-react";
 import { nl, font, type } from "./theme.js";
 import { Card, Row, Badge } from "./ui.jsx";
@@ -41,7 +41,7 @@ export function syncLine({ signedIn, online, status, lastSyncAt, now = Date.now(
 export default function MoreScreen({
   data, user, isSupporter, syncStatus, online, lastSyncAt, homesteadSwitcher,
   onAccount, onSales, onYear, onJournal, onGames, onPhotos, onSupport, supportLine, onOrders, ordersLine, ordersNew = 0,
-  onHobbies, onBarn, onSettings, onLook, lookName, onProjects, projectsLine, onImport,
+  onHobbies, onBarn, onSettings, onLook, lookName, onProjects, projectsLine, onImport, onShop,
 }) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
@@ -79,6 +79,7 @@ export default function MoreScreen({
         <Row icon={ic(ImageIcon)} title="Photos" onClick={onPhotos} chevron />
         {onProjects && <Row icon={ic(GraduationCap)} title="4-H & FFA" sub={projectsLine} onClick={onProjects} chevron />}
         <Row icon={ic(Trophy)} title="Homestead Games" onClick={onGames} chevron />
+        {onShop && <Row icon={ic(ShoppingCart)} title="Supplies" sub="Well-made gear for your hobbies, from shops we trust" onClick={onShop} chevron />}
       </Card>
 
       <button type="button" onClick={onSupport} style={{

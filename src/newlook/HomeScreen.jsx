@@ -7,7 +7,7 @@
 // ============================================================================
 
 import React from "react";
-import { Snowflake, Wheat, CalendarDays, Plus, ChevronRight, Heart } from "lucide-react";
+import { Snowflake, Wheat, CalendarDays, Plus, ChevronRight, Heart, ShoppingBag } from "lucide-react";
 import { nl, font, type } from "./theme.js";
 import { progressMonthName } from "./supportProgress.js";
 import { Card, CardHeader, Row } from "./ui.jsx";
@@ -119,6 +119,9 @@ export default function HomeScreen({
   data, today, frost, feedAlerts = [], announcement,
   onOpenCalendar, onOpenHobby, onOpenSwitcher, onManage, onOpenMore, HobbyIcon,
   support = null, onOpenSupport,
+  // Orders shortcut: { newCount, line, on } or null (no order page and no
+  // farm stand, so it stays out of the way). Orders also lives in More.
+  orders = null, onOpenOrders,
 }) {
   const now = parseDay(today);
   const dateLine = now.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
@@ -187,6 +190,33 @@ export default function HomeScreen({
           <div style={{ padding: "4px 14px 16px", fontSize: 14, color: nl.soft }}>Nothing needs you today. Enjoy it.</div>
         )}
       </Card>
+
+      {orders && onOpenOrders && (
+        <button type="button" onClick={onOpenOrders}
+          aria-label={`Orders and customers${orders.newCount ? `, ${orders.newCount} new` : ""}`}
+          style={{
+            display: "flex", alignItems: "center", gap: 12, width: "100%", minHeight: 56, padding: "8px 12px 8px 10px",
+            background: nl.card, border: `1px solid ${nl.line}`, borderRadius: 16, color: nl.ink, cursor: "pointer",
+            font: "inherit", textAlign: "left",
+          }}>
+          <span style={{ width: 36, height: 36, borderRadius: 10, background: nl.chip, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+            <ShoppingBag size={19} strokeWidth={1.8} aria-hidden="true" />
+          </span>
+          <span style={{ flex: 1, minWidth: 0 }}>
+            <span style={{ display: "block", fontSize: type.body, fontWeight: 600 }}>Orders & customers</span>
+            <span style={{ display: "block", fontSize: type.small, color: nl.soft, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {orders.line || (orders.on ? "No new requests" : "Let customers order ahead")}
+            </span>
+          </span>
+          {orders.newCount > 0 && (
+            <span aria-hidden="true" style={{
+              minWidth: 24, height: 24, padding: "0 7px", borderRadius: 12, background: nl.yolk, color: nl.onYolk,
+              display: "flex", alignItems: "center", justifyContent: "center", font: `700 13px ${font.body}`,
+            }}>{orders.newCount}</span>
+          )}
+          <ChevronRight size={18} strokeWidth={2} color={nl.soft} aria-hidden="true" />
+        </button>
+      )}
 
       {announcement}
 
